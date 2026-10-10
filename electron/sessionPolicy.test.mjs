@@ -1,0 +1,88 @@
+/**
+ *   npm run build:electron && node electron/sessionPolicy.test.mjs
+ */
+
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { isExpired, idleDecision, gateState, STUDENT_IDLE_LIMIT_SEC, IDLE_WARNING_SEC, GATE_FAIL_OPEN_MS } = require(
+  "../dist-electron/electron/auth/sessionPolicy.js",
+);
+const { parseMachineGuid } = require("../dist-electron/electron/enforcement/machineId.js");
+
+let passed = 0;
+let failed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    console.log(`  PASS  ${name}`);
+    passed += 1;
+  } catch (err) {
+    console.log(`  FAIL  ${name}`);
+    console.log(`        ${err.message}`);
+    failed += 1;
+  }
+}
+
+console.log("sessionPolicy");
+
+test("a session is expired at and after its expiry, never before; no session is never expired", () => {
+  assert.equal(isExpired({ expiresAt: 1000 }, 999), false);
+  assert.equal(isExpired({ expiresAt: 1000 }, 1000), true);
+  assert.equal(isExpired({ expiresAt: 1000 }, 5000), true);
+  assert.equal(isExpired(null, 5000), false);
+  assert.equal(isExpired(undefined, 5000), false);
+});
+
+test("a student is warned, then signed out, as they sit idle", () => {
+  const limit = STUDENT_IDLE_LIMIT_SEC;
+  const d = (idleSec) => idleDecision({ role: "student", idleSec, examActive: false });
+  assert.equal(d(0), "ok");
+  assert.equal(d(limit - IDLE_WARNING_SEC - 1), "ok");
+  assert.equal(d(limit - IDLE_WARNING_SEC), "warn");
+  assert.equal(d(limit - 1), "warn");
+  assert.equal(d(limit), "logout");
+  assert.equal(d(limit * 3), "logout");
+});
+
+test("staff are never signed out for being idle", () => {
+  for (const role of ["admin", "professor"]) {
+    assert.equal(idleDecision({ role, idleSec: 99_999, examActive: false }), "ok", role);
+  }
+});
+
+test("no idle sign-out while an exam is running on this PC", () => {
+  assert.equal(idleDecision({ role: "student", idleSec: 99_999, examActive: true }), "ok");
+});
+
+test("custom limits are honoured", () => {
+  assert.equal(idleDecision({ role: "student", idleSec: 60, examActive: false, limitSec: 60, warnSec: 10 }), "logout");
+  assert.equal(idleDecision({ role: "student", idleSec: 50, examActive: false, limitSec: 60, warnSec: 10 }), "warn");
+  assert.equal(idleDecision({ role: "student", idleSec: 49, examActive: false, limitSec: 60, warnSec: 10 }), "ok");
+});
+
+test("the sign-in gate is up only when enabled, nobody is signed in, and the cloud is reachable", () => {
+  const g = (o) => gateState({ lockUntilSignIn: true, signedIn: false, cloudUnreachableMs: 0, ...o });
+  assert.equal(g({}), "locked");
+  assert.equal(g({ lockUntilSignIn: false }), "open");
+  assert.equal(g({ signedIn: true }), "open");
+});
+
+test("the gate opens by itself if the cloud has been unreachable too long, so a class is never stranded", () => {
+  const g = (ms) => gateState({ lockUntilSignIn: true, signedIn: false, cloudUnreachableMs: ms });
+  assert.equal(g(GATE_FAIL_OPEN_MS - 1), "locked");
+  assert.equal(g(GATE_FAIL_OPEN_MS), "fail_open");
+  assert.equal(g(GATE_FAIL_OPEN_MS * 10), "fail_open");
+});
+
+test("MachineGuid is read from reg output and lower-cased; garbage gives empty", () => {
+  const out = "\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography\n    MachineGuid    REG_SZ    4F8A1C2E-9B3D-4E6F-A7C1-0D2B5E8F9A31\n";
+  assert.equal(parseMachineGuid(out), "4f8a1c2e-9b3d-4e6f-a7c1-0d2b5e8f9a31");
+  assert.equal(parseMachineGuid("ERROR: access denied"), "");
+  assert.equal(parseMachineGuid(""), "");
+  assert.equal(parseMachineGuid("MachineGuid    REG_SZ    zz"), "");
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);

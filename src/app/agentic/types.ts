@@ -64,10 +64,25 @@ export interface AgentAction {
   reasoning: string;
 }
 
+/** What a target machine reported after it ran an approved action addressed to it. */
+export interface ApprovalExecution {
+  userId: string;
+  workstation: string;
+  at: number;
+  ok: boolean;
+  message: string;
+}
+
 export interface ApprovalDecision {
   decidedAt: number;
   decidedByUserId: string;
   comment?: string;
+  /** Present when the action runs on other machines than the one that approved it. */
+  dispatch?: {
+    target: { kind: "user"; userId: string } | { kind: "lab"; comlabId: string } | { kind: "station"; hostname: string; label: string };
+    dispatchedAt: number;
+    executions?: ApprovalExecution[];
+  };
 }
 
 export interface ApprovalComment {

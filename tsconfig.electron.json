@@ -13,6 +13,6 @@
     "resolveJsonModule": true,
     "types": ["node", "electron"]
   },
-  "include": ["electron/**/*.ts"],
+  "include": ["electron/**/*.ts", "src/app/agentic/sessionFeatures.ts"],
   "exclude": ["node_modules", "dist", "dist-electron", "electron/db.ts"]
 }

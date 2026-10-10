@@ -4,7 +4,7 @@
     "features": 17,
     "anomalous": 478,
     "anomaly_rate": 0.1195,
-    "source": "simulated (see simulate.py) - not real-world detection accuracy"
+    "source": "synthetic reference dataset (see simulate.py) - not real-world detection accuracy"
   },
   "holdout_uncalibrated_argmax": {
     "precision": 0.963,

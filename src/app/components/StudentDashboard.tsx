@@ -15,7 +15,6 @@ import { useNotificationContext } from "../providers/NotificationProvider";
 import { ProductivityAssistant, type ProductivityAssistantHandle } from "./agentic/ProductivityAssistant";
 import { StudentRpaSidePanel } from "./student/rpaSidePanel/StudentRpaSidePanel";
 import { useElectron } from "../ipc/useElectron";
-import { findDemoUser } from "../auth/demoUsers";
 import { COMLAB_DEFINITIONS } from "../data/comlabs";
 import type { ElectronLabShortcut } from "../../types/electron";
 
@@ -96,6 +95,21 @@ export function StudentDashboard() {
   } | null>(null);
   const [labComlabId, setLabComlabId] = useState("08");
   const [labPcLabel, setLabPcLabel] = useState("PC-01");
+  /** True when an administrator has assigned this PC; the fields below become read-only. */
+  const [labStationManaged, setLabStationManaged] = useState(false);
+
+  // An administrator may reassign this PC while a student is signed in.
+  useEffect(() => {
+    const handler = () => {
+      void api.labStation.get().then((st) => {
+        setLabComlabId(String(st.comlabId || "08").trim());
+        setLabPcLabel(String(st.workstationLabel || "PC-01").trim());
+        setLabStationManaged(st.managed === true);
+      });
+    };
+    api.on("station:changed", handler);
+    return () => api.off("station:changed", handler);
+  }, [api]);
 
   const refreshShortcuts = useCallback(async () => {
     const list = await api.lab.getShortcuts();
@@ -117,8 +131,7 @@ export function StudentDashboard() {
       if (!cancelled && s?.userId) {
         setStudentId(s.userId);
         setSessionExpiresAt(typeof s.expiresAt === "number" ? s.expiresAt : null);
-        const u = findDemoUser(s.userId);
-        setStudentDisplayName(u?.displayName ?? s.userId);
+        setStudentDisplayName(s.displayName ?? s.userId);
       }
       try {
         const settings = await api.settings.get();
@@ -133,6 +146,7 @@ export function StudentDashboard() {
         if (!cancelled) {
           setLabComlabId(String(st.comlabId || "08").trim());
           setLabPcLabel(String(st.workstationLabel || "PC-01").trim());
+          setLabStationManaged(st.managed === true);
         }
       } catch {
         /* ignore */
@@ -221,19 +235,12 @@ export function StudentDashboard() {
     navigate("/");
   };
 
-  const saveLabStation = async () => {
-    const ws = labPcLabel.trim() || "PC-01";
+  const downloadMyData = async () => {
     try {
-      const saved = await api.labStation.set({ comlabId: labComlabId, workstationLabel: ws });
-      setLabComlabId(saved.comlabId);
-      setLabPcLabel(saved.workstationLabel);
-      pushToast("Comlab / PC saved for attendance logs", "success");
-      void api.telemetry.record("lab_station_profile_saved", {
-        comlabId: saved.comlabId,
-        workstationLabel: saved.workstationLabel,
-      });
+      const r = (await api.privacy.export()) as { saved?: boolean; path?: string };
+      pushToast(r?.saved ? `Saved to ${r.path}` : "Download cancelled.", r?.saved ? "success" : "info");
     } catch (e) {
-      pushToast(e instanceof Error ? e.message : "Could not save workstation", "error");
+      pushToast(e instanceof Error ? e.message : "Could not download your data.", "error");
     }
   };
 
@@ -604,61 +611,30 @@ export function StudentDashboard() {
                   This workstation (attendance)
                 </span>
               </div>
-              <div className="flex flex-wrap gap-2 items-end">
-                <label className="flex flex-col gap-0.5 min-w-[100px]">
-                  <span className="text-[#4a6080] uppercase" style={{ fontSize: "7px", fontFamily: MONO }}>
-                    Comlab
-                  </span>
-                  <select
-                    value={labComlabId}
-                    onChange={(e) => setLabComlabId(e.target.value)}
-                    className="rounded-sm px-2 py-1.5 border outline-none"
-                    style={{
-                      background: "#0f1a2a",
-                      borderColor: "#1e2e48",
-                      color: "#c5d5ea",
-                      fontSize: "11px",
-                      fontFamily: MONO,
-                    }}
-                  >
-                    {COMLAB_DEFINITIONS.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="flex flex-col gap-0.5 min-w-[120px] flex-1">
-                  <span className="text-[#4a6080] uppercase" style={{ fontSize: "7px", fontFamily: MONO }}>
-                    PC label
-                  </span>
-                  <input
-                    value={labPcLabel}
-                    onChange={(e) => setLabPcLabel(e.target.value)}
-                    placeholder="e.g. PC-01"
-                    className="rounded-sm px-2 py-1.5 border outline-none w-full max-w-[200px]"
-                    style={{
-                      background: "#0f1a2a",
-                      borderColor: "#1e2e48",
-                      color: "#c5d5ea",
-                      fontSize: "11px",
-                      fontFamily: MONO,
-                    }}
-                  />
-                </label>
+              {labStationManaged ? (
+                <p className="text-[#c5d5ea]" style={{ fontSize: "12px", fontFamily: MONO }}>
+                  COMLAB {labComlabId} · {labPcLabel}
+                  <span className="ml-2 text-[#4ac77e]" style={{ fontSize: "10px" }}>Assigned by IT</span>
+                </p>
+              ) : (
+                <p className="text-[#e8a83a]" style={{ fontSize: "11px", fontFamily: MONO }}>
+                  This PC has not been assigned to a lab yet, so your attendance cannot be matched to a class. Tell the lab
+                  staff.
+                </p>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
+                <p className="text-[#4a6080]" style={{ fontSize: "9px", fontFamily: MONO }}>
+                  Only IT staff can change a PC&apos;s lab or label.
+                </p>
                 <button
                   type="button"
-                  onClick={() => void saveLabStation()}
-                  className="px-3 py-1.5 rounded-sm"
-                  style={{ background: "#2a5080", color: "#c5d5ea", fontSize: "10px", fontFamily: MONO }}
+                  onClick={() => void downloadMyData()}
+                  className="px-3 py-1.5 rounded-sm border"
+                  style={{ borderColor: "#2a3a55", color: "#8fa6c4", fontSize: "10px", fontFamily: MONO }}
                 >
-                  Save
+                  Download my data
                 </button>
               </div>
-              <p className="text-[#4a6080] mt-1.5" style={{ fontSize: "9px", fontFamily: MONO }}>
-                Professor on record comes from the selected comlab schedule. Log in again to open a new attendance row
-                after changing comlab.
-              </p>
             </div>
           </div>
           <div className="flex-1 min-h-0 p-4 pt-2 box-border flex flex-col">

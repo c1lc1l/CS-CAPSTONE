@@ -77,7 +77,7 @@ function migrate(db: Database.Database): void {
 export interface SessionRow {
   id: number;
   user_id: string;
-  role: "student" | "admin";
+  role: "student" | "admin" | "professor";
   token_hash: string;
   created_at: number;
   expires_at: number;
@@ -86,7 +86,7 @@ export interface SessionRow {
 
 export function createSession(
   userId: string,
-  role: "student" | "admin",
+  role: "student" | "admin" | "professor",
   tokenHash: string,
   expiresAt: number
 ): number {

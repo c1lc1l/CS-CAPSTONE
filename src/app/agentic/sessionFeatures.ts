@@ -15,9 +15,9 @@
  *   tool invocations   tool_invoked
  *   file operations    runa_files_*, and runa_* vault actions
  *
- * Known gap: audit rows carry no workstation identifier, so
- * distinct_workstations is always 1 and the credential-sharing signal the
- * model was trained on cannot be observed from this data.
+ * distinct_workstations counts the machines (workstationId, hostname@comlab)
+ * that wrote rows for this account during the session. Rows written before
+ * workstationId existed carry none, so those sessions report 1.
  */
 
 export interface SessionAuditRow {
@@ -25,6 +25,7 @@ export interface SessionAuditRow {
   eventType: string;
   actorUserId: string;
   detail?: string;
+  workstationId?: string;
 }
 
 export interface SessionRecord {
@@ -108,6 +109,7 @@ export function buildSessionRecord(
     if (typeof host === "string" && host) domains.add(host.toLowerCase());
   }
 
+  const workstations = new Set(session.map((r) => r.workstationId).filter((w): w is string => !!w));
   const count = (pred: (r: SessionAuditRow) => boolean) => session.filter(pred).length;
   const started = new Date(start);
 
@@ -126,7 +128,7 @@ export function buildSessionRecord(
     chat_request_count: count((r) => r.eventType === "chat_request"),
     tool_invoke_count: count((r) => r.eventType === "tool_invoked"),
     file_op_count: count(isFileOp),
-    distinct_workstations: 1,
+    distinct_workstations: Math.max(1, workstations.size),
     is_guest_account: userId.startsWith("guest-"),
   };
 }

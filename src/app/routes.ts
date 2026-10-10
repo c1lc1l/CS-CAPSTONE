@@ -3,7 +3,7 @@ import { Root } from "./components/Root";
 import { LoginPage } from "./components/LoginPage";
 import { Dashboard } from "./components/Dashboard";
 import { StudentDashboard } from "./components/StudentDashboard";
-import { AccessCodePage } from "./components/AccessCodePage";
+import { ProfessorDashboard } from "./components/ProfessorDashboard";
 
 export const router = createHashRouter([
   {
@@ -11,9 +11,9 @@ export const router = createHashRouter([
     Component: Root,
     children: [
       { index: true, Component: LoginPage },
-      { path: "access-code", Component: AccessCodePage },
       { path: "dashboard", Component: Dashboard },
       { path: "student-dashboard", Component: StudentDashboard },
+      { path: "professor-dashboard", Component: ProfessorDashboard },
     ],
   },
 ]);

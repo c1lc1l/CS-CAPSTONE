@@ -36,7 +36,7 @@ The actual minute-by-minute script the presenter follows. **Anchored on the cano
 **Say:**
 > "This is **Runa**, the bounded agentic RPA prototype for PCU-Dasmariñas computer laboratories. The thesis title spells it out: agentic, but bounded — the AI operates within explicit permissions, approved tools, and human-review gates for any high-risk action. I'll walk you through one end-to-end scenario in about 8 minutes that exercises every claim in the rationale."
 
-**On screen:** RUNA login page with Student/Admin tabs and the consent banner footer.
+**On screen:** The RUNA sign-in page with the single **Sign in with Google** button.
 
 > If this is the first ever launch on the demo machine, the consent modal appears. Accept it on stage — it sets up the talking point. If it's a repeat launch, point at the governance footer instead.
 
@@ -47,7 +47,7 @@ The actual minute-by-minute script the presenter follows. **Anchored on the cano
 
 ## Segment 1 — Student login + Productivity Assistant (0:30 – 2:00)
 
-**Stage:** Click **STUDENT** tab. Type `student@runa.edu.ph` / `runa-student`. Submit.
+**Stage:** Click **Sign in with Google** and sign in with a prepared student @pcu.edu.ph test account in the private window that opens. Accept the privacy notice if it appears.
 
 **On screen:** Student Dashboard with the Productivity Assistant panel open by default.
 
@@ -112,7 +112,7 @@ A non-blocking banner appears on the student dashboard:
 **Say (during transition):**
 > "Now we move to the admin laptop. Proposer and approver are intentionally separate devices/users in this demo."
 
-**Stage:** Login on admin laptop as `admin@runa.edu.ph` / `runa-admin`.
+**Stage:** On the admin laptop, **Sign in with Google** with an account listed in `RUNA_BOOTSTRAP_ADMINS`.
 
 **On screen:** Admin Dashboard. Sidebar shows a red "1" badge on **APPROVALS QUEUE** (new sidebar item).
 

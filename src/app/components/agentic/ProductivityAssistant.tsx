@@ -74,7 +74,7 @@ interface ChatMessage {
 }
 
 // ─────────────────────────────────────────────
-//  Stub backend (Day 2 only — Day 3 replaces with /ai-task)
+//  Keyword responder: the fallback when the AI sidecar is down, and the authority on refusals
 // ─────────────────────────────────────────────
 interface StubResponse {
   text: string;

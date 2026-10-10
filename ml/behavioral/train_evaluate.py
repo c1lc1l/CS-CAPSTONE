@@ -237,7 +237,7 @@ def main() -> int:
             "features": len(FEATURE_NAMES),
             "anomalous": int(y.sum()),
             "anomaly_rate": round(float(y.mean()), 4),
-            "source": "simulated (see simulate.py) - not real-world detection accuracy",
+            "source": "synthetic reference dataset (see simulate.py) - not real-world detection accuracy",
         },
         # All reported thresholds use calibrated probabilities so the rows are
         # directly comparable. The uncalibrated argmax is kept separately for

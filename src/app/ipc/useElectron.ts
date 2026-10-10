@@ -5,7 +5,19 @@
  * Falls back gracefully when running in a plain browser (dev/test).
  */
 import { useCallback } from "react";
-import type { ElectronAPI, ElectronAttendanceSessionRow, PythonResult } from "../../types/electron";
+import type {
+  ElectronAPI,
+  ElectronAttendanceSessionRow,
+  ElectronClassRow,
+  ElectronExamState,
+  ElectronStationRecord,
+  ElectronPolicyAdoption,
+  ElectronRosterRisk,
+  ElectronSchemaCheck,
+  ElectronRole,
+  ElectronRosterRow,
+  PythonResult,
+} from "../../types/electron";
 
 const isElectron = (): boolean =>
   typeof window !== "undefined" && !!window.electronAPI;
@@ -16,12 +28,42 @@ const asyncNoop = async () => {};
 const browserStubs: ElectronAPI = {
   session: {
     get: async () => null,
-    set: async () => true,
     clear: async () => true,
   },
+  auth: {
+    googleLogin: async () => ({ ok: false as const, error: "not_in_desktop_app" }),
+    cancel: async () => true,
+    codeLogin: async () => ({ ok: false as const, error: "not_in_desktop_app" }),
+  },
+  consent: {
+    get: async () => ({ accepted: true, acceptedAt: Date.now() }),
+    accept: async () => true,
+  },
+  codes: {
+    issue: async (args) => ({ code: "ABC123", comlabId: args.comlabId, expiresAt: Date.now() + 3_600_000, maxUses: args.maxUses ?? 5 }),
+    list: async () => [],
+    revoke: async () => true,
+  },
+  accounts: {
+    list: async () => [],
+    set: async (args) => ({ email: args.email, role: args.role, displayName: args.displayName ?? "", active: args.active !== false, bootstrap: false }),
+  },
+  privacy: {
+    export: async () => ({ saved: false }),
+    erase: async () => ({ alias: "erased-stub", counts: {} }),
+    retentionSweep: async () => ({ cutoff: new Date().toISOString(), counts: {} }),
+  },
+  overrides: {
+    list: async () => [],
+    set: async (args) => ({ ...args, setBy: "browser-stub", setAt: new Date().toISOString() }),
+    clear: async () => true,
+  },
+  power: {
+    idleSeconds: async () => 0,
+  },
   settings: {
-    get: async () => ({ kioskMode: false, theme: "dark", notifications: true }),
-    set: async (p) => ({ kioskMode: false, theme: "dark", notifications: true, ...p }),
+    get: async () => ({ kioskMode: false, autoStart: false, theme: "dark", notifications: true }),
+    set: async (p) => ({ kioskMode: false, autoStart: false, theme: "dark", notifications: true, ...p }),
   },
   window: {
     minimize: noop,
@@ -91,16 +133,61 @@ const browserStubs: ElectronAPI = {
     }),
   },
   labStation: {
-    get: async () => ({ comlabId: "08", workstationLabel: "PC-01" }),
+    get: async () => ({ comlabId: "08", workstationLabel: "PC-01", managed: false }),
     set: async (payload) => ({
       comlabId: String(payload.comlabId || "08").trim(),
       workstationLabel: String(payload.workstationLabel || "PC-01").trim().slice(0, 64),
+    }),
+  },
+  station: {
+    self: async () => "browser-stub",
+    list: async (): Promise<ElectronStationRecord[]> => [],
+    set: async (args): Promise<ElectronStationRecord> => ({
+      hostname: args.hostname,
+      comlabId: args.comlabId,
+      workstationLabel: args.workstationLabel,
+      assignedBy: "browser-stub",
+      assignedAt: Date.now(),
+      lastSeenAt: Date.now(),
+      autoStart: false,
+      kiosk: false,
+      lockUntilSignIn: false,
+      machineGuid: "",
+      guidChangedAt: 0,
+    }),
+    clear: async () => true,
+    setSettings: async (args) => ({
+      hostname: args.hostname, comlabId: "08", workstationLabel: "PC-01", assignedBy: "", assignedAt: 0, lastSeenAt: Date.now(),
+      autoStart: args.autoStart ?? false, kiosk: args.kiosk ?? false, lockUntilSignIn: args.lockUntilSignIn ?? false, machineGuid: "", guidChangedAt: 0,
     }),
   },
   attendance: {
     checkIn: async () => true,
     checkOut: async () => true,
     list: async (): Promise<ElectronAttendanceSessionRow[]> => [],
+  },
+  classes: {
+    list: async (): Promise<ElectronClassRow[]> => [],
+    upsert: async (cls) => ({ ...(cls as ElectronClassRow), id: cls.id ?? 1 }),
+    addException: async () => null,
+    removeException: async () => true,
+  },
+  exam: {
+    get: async (): Promise<ElectronExamState | null> => null,
+    set: async (args): Promise<ElectronExamState> => ({
+      comlabId: args.comlabId,
+      enabled: args.enabled,
+      startedBy: "browser-stub",
+      startedAt: Date.now(),
+      endsAt: Date.now() + (args.durationMin ?? 120) * 60_000,
+      classId: args.classId ?? null,
+    }),
+    report: async () => ({ rows: [], totalAttempts: 0, students: 0 }),
+  },
+  roster: {
+    list: async (): Promise<ElectronRosterRow[]> => [],
+    risk: async (): Promise<ElectronRosterRisk[]> => [],
+    replace: async (_classId, rows) => ({ count: rows.length }),
   },
   agent: {
     propose: async () => ({
@@ -169,6 +256,20 @@ const browserStubs: ElectronAPI = {
       reason: "invalid_url" as const,
     }),
     listQuarantinedUsb: async () => [],
+    removeBlockedDomain: async () => [] as string[],
+  },
+  policy: {
+    adoptionList: async () => [] as ElectronPolicyAdoption[],
+    adoptionSet: async (args) => ({
+      behaviorId: args.behaviorId,
+      status: args.status,
+      documentRef: args.documentRef,
+      adoptedBy: "browser-stub",
+      adoptedAt: Date.now(),
+    }),
+  },
+  setup: {
+    schemaStatus: async () => [] as ElectronSchemaCheck[],
   },
   on: noop,
   off: noop,
@@ -201,7 +302,7 @@ export interface AIMessage {
 export interface AITaskPayload {
   prompt: string;
   system?: string;
-  role?: "student" | "admin";
+  role?: ElectronRole;
   tools?: string[];
   history?: AIMessage[];
   maxTokens?: number;

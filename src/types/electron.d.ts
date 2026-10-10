@@ -4,7 +4,7 @@
  * Adds `window.electronAPI` typings so the renderer gets IntelliSense.
  */
 
-export type ElectronRole = "student" | "admin";
+export type ElectronRole = "student" | "admin" | "professor";
 
 export type ElectronActorRole = ElectronRole | "system" | "agent";
 
@@ -65,6 +65,11 @@ export interface ElectronApprovalDecision {
   decidedAt: number;
   decidedByUserId: string;
   comment?: string;
+  dispatch?: {
+    target: { kind: "user"; userId: string } | { kind: "lab"; comlabId: string } | { kind: "station"; hostname: string; label: string };
+    dispatchedAt: number;
+    executions?: Array<{ userId: string; workstation: string; at: number; ok: boolean; message: string }>;
+  };
 }
 
 export interface ElectronApprovalComment {
@@ -99,6 +104,8 @@ export interface ElectronAuditRow {
   approverUserId?: string;
   riskTier?: ElectronRiskTier;
   confidenceScore?: number;
+  /** hostname@comlab of the machine that wrote the row. */
+  workstationId?: string;
 }
 
 /** Result of recomputing the local audit hash chain. */
@@ -118,9 +125,143 @@ export interface ElectronAttendanceSessionRow {
   comlabLabel?: string;
   workstationLabel?: string;
   professorName?: string;
+  classId?: number | null;
   timeIn?: string;
   timeOut?: string | null;
   lastSeenAt?: string | null;
+}
+
+/** Row from `classes` (Lambda returns camelCase). days: 0 = Sunday … 6 = Saturday. */
+export interface ElectronClassRow {
+  id: number;
+  courseCode: string;
+  section: string;
+  subject: string;
+  professorEmail: string;
+  professorName: string;
+  comlabId: string;
+  days: number[];
+  startTime: string;
+  endTime: string;
+  lateGraceMin: number;
+  term: string;
+  /** YYYY-MM-DD, or empty when the term is open-ended */
+  termStart: string;
+  termEnd: string;
+  /** Cancelled and make-up meetings from yesterday onward */
+  exceptions: ElectronClassException[];
+}
+
+export interface ElectronClassException {
+  id: number;
+  /** YYYY-MM-DD */
+  date: string;
+  kind: "cancelled" | "extra";
+  startTime: string;
+  endTime: string;
+  note: string;
+}
+
+export interface ElectronRosterRow {
+  studentEmail: string;
+  studentNo: string;
+  fullName: string;
+}
+
+/** Banded behavioural risk for one rostered student. Carries feature names only, never raw activity. */
+export interface ElectronRosterRisk {
+  userId: string;
+  lastSeenAt: number;
+  live: boolean;
+  risk: {
+    probability: number;
+    band: "benign" | "suspicious" | "malicious";
+    topFeatures: Array<{ feature: string; importance: number }>;
+  } | null;
+}
+
+/** Institutional adoption of one behavior policy. documentRef is required when confirmed. */
+export interface ElectronPolicyAdoption {
+  behaviorId: string;
+  status: "proposed-baseline" | "confirmed";
+  documentRef: string;
+  adoptedBy: string;
+  adoptedAt: number;
+}
+
+/** One probe of the database schema. ok === null means it cannot be checked remotely. */
+export interface ElectronSchemaCheck {
+  migration: number;
+  table: string;
+  ok: boolean | null;
+  detail: string;
+}
+
+/** A lab machine and its admin-assigned comlab + PC label. assignedAt is 0 until assigned. */
+export interface ElectronStationRecord {
+  hostname: string;
+  comlabId: string;
+  workstationLabel: string;
+  assignedBy: string;
+  assignedAt: number;
+  lastSeenAt: number;
+  autoStart: boolean;
+  kiosk: boolean;
+  lockUntilSignIn: boolean;
+  machineGuid: string;
+  /** epoch ms; 0 if the hardware identity has never changed under this hostname */
+  guidChangedAt: number;
+}
+
+/** Outcome of signing in. The main process verifies the Google sign-in with the cloud and starts the session itself. The main process verifies credentials and starts the session itself. */
+export type ElectronLoginResult =
+  | { ok: true; user: { email: string; role: ElectronRole; displayName: string } }
+  | { ok: false; error: string; detail?: string };
+
+export interface ElectronVisitorCode {
+  code: string;
+  comlabId: string;
+  issuedBy?: string;
+  expiresAt: number;
+  maxUses: number;
+  usedCount?: number;
+  note?: string;
+}
+
+export interface ElectronAccount {
+  email: string;
+  role: ElectronRole;
+  displayName: string;
+  active: boolean;
+  /** Set in the server configuration; cannot be edited here */
+  bootstrap: boolean;
+}
+
+export interface ElectronOverride {
+  classId: number;
+  /** YYYY-MM-DD */
+  date: string;
+  studentEmail: string;
+  status: "present" | "late" | "absent" | "excused";
+  reason: string;
+  setBy: string;
+  setAt: string;
+}
+
+export interface ElectronExamReport {
+  rows: Array<{ userId: string; attempts: number; events: number; firstAt: string; lastAt: string }>;
+  totalAttempts: number;
+  students: number;
+}
+
+/** Per-comlab exam mode. endsAt/startedAt are epoch ms. */
+export interface ElectronExamState {
+  comlabId: string;
+  enabled: boolean;
+  startedBy: string;
+  startedAt: number;
+  endsAt: number;
+  classId?: number | null;
 }
 
 export type ElectronProposeResult =
@@ -139,12 +280,13 @@ interface ElectronSession {
   userId: string;
   role: ElectronRole;
   token: string;
-  persistent: boolean;
   expiresAt: number;
+  displayName?: string;
 }
 
-interface ElectronSettings {
+export interface ElectronSettings {
   kioskMode: boolean;
+  autoStart: boolean;
   theme: "dark" | "light";
   notifications: boolean;
 }
@@ -158,8 +300,48 @@ export interface PythonResult<T = unknown> {
 export interface ElectronAPI {
   session: {
     get(): Promise<ElectronSession | null>;
-    set(payload: ElectronSession): Promise<boolean>;
     clear(): Promise<boolean>;
+  };
+  auth: {
+    /** Opens Google sign-in in a private browser window and resolves when the person finishes (or gives up). */
+    googleLogin(): Promise<ElectronLoginResult>;
+    cancel(): Promise<boolean>;
+    /** A visitor with a staff-issued code. */
+    codeLogin(code: string): Promise<ElectronLoginResult>;
+  };
+  consent: {
+    get(version: string): Promise<{ accepted: boolean; acceptedAt: number }>;
+    accept(version: string): Promise<boolean>;
+  };
+  codes: {
+    issue(args: { comlabId: string; minutes?: number; maxUses?: number; note?: string }): Promise<ElectronVisitorCode>;
+    list(): Promise<ElectronVisitorCode[]>;
+    revoke(code: string): Promise<boolean>;
+  };
+  accounts: {
+    list(): Promise<ElectronAccount[]>;
+    set(args: { email: string; role: ElectronRole; displayName?: string; active?: boolean }): Promise<ElectronAccount>;
+  };
+  privacy: {
+    /** Saves a JSON copy of everything held about a person. A non-admin can only export their own. */
+    export(email?: string): Promise<{ saved: boolean; path?: string }>;
+    erase(email: string): Promise<{ alias: string; counts: Record<string, number> }>;
+    retentionSweep(days: number): Promise<{ cutoff: string; counts: Record<string, number> }>;
+  };
+  overrides: {
+    list(classId: number, since?: string): Promise<ElectronOverride[]>;
+    set(args: {
+      classId: number;
+      date: string;
+      studentEmail: string;
+      status: ElectronOverride["status"];
+      reason: string;
+    }): Promise<ElectronOverride>;
+    clear(args: { classId: number; date: string; studentEmail: string }): Promise<boolean>;
+  };
+  power: {
+    /** Seconds since the last keyboard or mouse input anywhere in Windows. */
+    idleSeconds(): Promise<number>;
   };
   settings: {
     get(): Promise<ElectronSettings>;
@@ -241,15 +423,28 @@ export interface ElectronAPI {
       riskTier?: ElectronRiskTier;
       confidenceScore?: number;
     }): Promise<boolean>;
-    list(limit?: number): Promise<ElectronAuditRow[]>;
+    /** `excludeTypes` leaves out frequent event types (e.g. presence_heartbeat) so notable rows are not pushed past the limit. */
+    list(limit?: number, opts?: { excludeTypes?: string[] }): Promise<ElectronAuditRow[]>;
     verifyIntegrity(): Promise<ElectronAuditChainReport>;
   };
   labStation: {
-    get(): Promise<{ comlabId: string; workstationLabel: string }>;
+    get(): Promise<{ comlabId: string; workstationLabel: string; managed: boolean }>;
     set(payload: { comlabId: string; workstationLabel: string }): Promise<{
       comlabId: string;
       workstationLabel: string;
     }>;
+  };
+  station: {
+    self(): Promise<string>;
+    list(): Promise<ElectronStationRecord[]>;
+    set(args: { hostname: string; comlabId: string; workstationLabel: string }): Promise<ElectronStationRecord>;
+    clear(hostname: string): Promise<boolean>;
+    setSettings(args: {
+      hostname: string;
+      autoStart?: boolean;
+      kiosk?: boolean;
+      lockUntilSignIn?: boolean;
+    }): Promise<ElectronStationRecord>;
   };
   attendance: {
     checkIn(payload: {
@@ -258,9 +453,42 @@ export interface ElectronAPI {
       comlabLabel: string;
       workstationLabel: string;
       professorName: string;
+      classId?: number | null;
     }): Promise<boolean>;
     checkOut(payload: { studentEmail: string; comlabId: string }): Promise<boolean>;
-    list(comlabId: string, limit?: number): Promise<ElectronAttendanceSessionRow[]>;
+    list(
+      comlabId: string,
+      limit?: number,
+      opts?: { classId?: number; since?: string },
+    ): Promise<ElectronAttendanceSessionRow[]>;
+  };
+  classes: {
+    list(filter?: { professorEmail?: string; comlabId?: string }): Promise<ElectronClassRow[]>;
+    upsert(cls: Partial<ElectronClassRow>): Promise<ElectronClassRow>;
+    addException(args: {
+      classId: number;
+      date: string;
+      kind: "cancelled" | "extra";
+      startTime?: string;
+      endTime?: string;
+      note?: string;
+    }): Promise<ElectronClassException | null>;
+    removeException(id: number): Promise<boolean>;
+  };
+  exam: {
+    get(comlabId: string): Promise<ElectronExamState | null>;
+    set(args: {
+      comlabId: string;
+      enabled: boolean;
+      durationMin?: number;
+      classId?: number | null;
+    }): Promise<ElectronExamState>;
+    report(args: { comlabId: string; classId?: number; since: string; until: string }): Promise<ElectronExamReport>;
+  };
+  roster: {
+    list(classId: number): Promise<ElectronRosterRow[]>;
+    risk(emails: string[]): Promise<ElectronRosterRisk[]>;
+    replace(classId: number, rows: ElectronRosterRow[]): Promise<{ count: number }>;
   };
   agent: {
     propose(args: {
@@ -296,6 +524,18 @@ export interface ElectronAPI {
       reason: "policy_blocked" | "allowed" | "invalid_url";
     }>;
     listQuarantinedUsb(): Promise<Array<{ at: number; device: string; reason: string; approvalId?: string }>>;
+    removeBlockedDomain(domain: string): Promise<string[]>;
+  };
+  policy: {
+    adoptionList(): Promise<ElectronPolicyAdoption[]>;
+    adoptionSet(args: {
+      behaviorId: string;
+      status: "proposed-baseline" | "confirmed";
+      documentRef: string;
+    }): Promise<ElectronPolicyAdoption>;
+  };
+  setup: {
+    schemaStatus(): Promise<ElectronSchemaCheck[]>;
   };
   on(channel: string, listener: (...args: unknown[]) => void): void;
   off(channel: string, listener: (...args: unknown[]) => void): void;

@@ -439,12 +439,23 @@ function HistoryCard({ request }: { request: ApprovalRequest }) {
     info_requested: { bg: "#1a2a44", fg: "#7eb5f5", border: "#3a5a9a" },
   };
   const c = statusColor[request.status];
+  const dispatch = request.status === "approved" ? request.decision?.dispatch : undefined;
+  const runs = dispatch?.executions ?? [];
+  const where =
+    dispatch?.target.kind === "lab"
+      ? `COMLAB ${dispatch.target.comlabId}`
+      : dispatch?.target.kind === "station"
+        ? dispatch.target.label
+        : dispatch?.target.kind === "user"
+          ? dispatch.target.userId.split("@")[0]
+          : "";
 
   return (
     <div
-      className="flex items-center justify-between px-4 py-2.5 rounded-sm border border-[#1e2e48]"
+      className="px-4 py-2.5 rounded-sm border border-[#1e2e48]"
       style={{ background: "#0f1828" }}
     >
+    <div className="flex items-center justify-between">
       <div className="flex items-center gap-3">
         <span
           className="text-[#4a6080] tabular-nums"
@@ -487,6 +498,14 @@ function HistoryCard({ request }: { request: ApprovalRequest }) {
           {request.status.replace(/_/g, " ")}
         </span>
       </div>
+    </div>
+    {dispatch && (
+      <p className="mt-1.5 text-[#4a6080]" style={{ fontSize: "10px", fontFamily: MONO }}>
+        {runs.length === 0
+          ? `Sent to ${where}. Waiting for the machine to run it.`
+          : runs.map((r) => `${r.ok ? "Done" : "Failed"} on ${r.workstation || r.userId}: ${r.message}`).join(" · ")}
+      </p>
+    )}
     </div>
   );
 }

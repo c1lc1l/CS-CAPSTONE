@@ -76,9 +76,25 @@ particular shows why behavioural detection cannot replace the signature
 layer — removable-media risk is better addressed by scanning the media than
 by inferring intent from session shape.
 
+## Policy basis of each archetype
+
+Each anomalous archetype models a behavior that a recognised control targets.
+The institution's own written rules for these are still to be confirmed, so
+every entry is a **proposed baseline** (see `pcuPolicyStatus` in
+`src/app/constants/policyMapping.ts`, which is the source of truth and is
+tested against `FEATURE_NAMES` and `ARCHETYPES`).
+
+| Archetype | Behavior | Proposed rule | Standards |
+| --- | --- | --- | --- |
+| usb_heavy | USB / removable media | Scan removable media before use | ISO/IEC 27001:2022 A.7.10; CIS v8 10.3 |
+| unattended_idle | Unattended session | Log out or lock the PC when leaving | ISO/IEC 27001:2022 A.8.1, A.7.7; CIS v8 4.3 |
+| policy_probing | Blocked or risky websites | Acceptable use: no blocklisted sites | ISO/IEC 27001:2022 A.8.23; CIS v8 9.3 |
+| credential_sharing | Shared credentials | Sign in with your own PCU account | ISO/IEC 27001:2022 A.5.17; CIS v8 5.2 |
+| off_hours | Off-hours lab use | Access follows class schedule and the logbook | ISO/IEC 27001:2022 A.7.2, A.8.15; CIS v8 8.2 |
+
 ## Limitations — state these explicitly
 
-**The dataset is simulated.** The deployed prototype has produced only 7
+**The dataset is a synthetic reference dataset.** The deployed prototype has produced only 7
 real attendance sessions and 332 audit rows to date, almost entirely
 development testing. That is far too little to train or honestly evaluate a
 classifier, and no public dataset describes this system's session telemetry.
@@ -106,7 +122,7 @@ known by construction to carry no signal. Its importance comes out at
 **0.0075**, near the bottom of the ranking, which confirms the model does not
 manufacture signal where none exists.
 
-Its low importance is therefore a property of the simulation and must not be
+Its low importance is therefore a property of the synthetic generator and must not be
 reported as a finding about account type in the real system. Whether guest
 (access-code) sessions actually carry different risk is an open question
 that only real labelled data can answer.

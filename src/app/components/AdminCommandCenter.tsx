@@ -20,40 +20,26 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import {
-  COMLAB_IDS,
-  buildMonitoringPcs,
-  buildDashboardStatuses,
-  buildAccessNodes,
-  getComlab,
-  type ComlabId,
-  type DashboardTerminalStatus,
-  type AccessNodeStatus,
-} from "../data/comlabs";
+import { COMLAB_IDS, getComlab, type ComlabId } from "../data/comlabs";
+import { buildLabTiles, findMultiPcAccounts, summarizeLab, type PcStatus } from "../lib/labStatus";
+import { isCriticalEvent } from "../lib/criticalEvents";
+import type { ElectronStationRecord } from "../../types/electron";
 import { PRESENCE_LIVE_WINDOW_MS as PRESENCE_WINDOW_MS } from "../constants/presence";
 import { useAdminLab } from "../context/AdminLabContext";
 import { useElectron } from "../ipc/useElectron";
 import { useNotificationContext } from "../providers/NotificationProvider";
 import { ADMIN_COMMAND_PANEL_CLASS, ADMIN_COMMAND_PANEL_STYLE, ADMIN_FONT_MONO, ADMIN_FONT_SANS } from "./admin/adminUiTokens";
 
+import { POLICY_BASIS, behaviorForEvent } from "../constants/policyMapping";
 const MONO = ADMIN_FONT_MONO;
 const GROTESK = ADMIN_FONT_SANS;
 const AI_HEALTH_TTL_MS = 120_000;
 
-const DASHBOARD_STATUS_COLOR: Record<DashboardTerminalStatus, string> = {
+const PC_STATUS_COLOR: Record<PcStatus, string> = {
   active: "#3a6fff",
   idle: "#2a3a55",
   alert: "#e05c6a",
   offline: "#1a2235",
-  blocked: "#e8821a",
-};
-
-const ACCESS_NODE_COLOR: Record<AccessNodeStatus, string> = {
-  normal: "#4ac77e",
-  alert: "#e05c6a",
-  offline: "#1a2235",
-  blocked: "#e8821a",
-  scanning: "#7eb5f5",
 };
 
 type ServiceStatus = "online" | "unknown" | "offline";
@@ -286,7 +272,7 @@ function feedDot(type: FeedType): string {
 function LiveAuditFeed({
   items,
 }: {
-  items: Array<{ id: string; type: FeedType; station: string; user: string; msg: string; agoMin: number }>;
+  items: Array<{ id: string; type: FeedType; station: string; user: string; msg: string; agoMin: number; policy: string | null }>;
 }) {
   return (
     <div
@@ -304,6 +290,11 @@ function LiveAuditFeed({
               <p className="text-[#c5d5ea]" style={{ fontSize: "11px" }}>
                 {e.msg}
               </p>
+              {e.policy && (
+                <p className="text-[#4a6fa5]" style={{ fontSize: "9px", fontFamily: MONO }}>
+                  {e.policy}
+                </p>
+              )}
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1">
                 <span className="text-[#2a3a55]" style={{ fontSize: "9px", fontFamily: MONO }}>
                   {formatAgo(e.agoMin)}
@@ -323,10 +314,19 @@ function LiveAuditFeed({
   );
 }
 function eventToFeedType(eventType: string): FeedType {
-  if (eventType.includes("threat") || eventType.includes("blocked") || eventType.includes("hard_failed")) return "threat";
+  if (eventType.startsWith("exam_")) return "lock";
+  if (isCriticalEvent({ eventType })) return "threat";
   if (eventType.includes("scan")) return "scan";
   if (eventType.includes("lock") || eventType.includes("terminate")) return "lock";
   return "login";
+}
+
+/** Short "policy · standard" tag for events that evidence a monitored behavior. */
+function policyTag(eventType: string): string | null {
+  const id = behaviorForEvent(eventType);
+  if (!id) return null;
+  const p = POLICY_BASIS[id];
+  return `${p.label} · ${p.standards.map((x) => `${x.framework.startsWith("ISO") ? "ISO 27001" : "CIS"} ${x.control}`).join(", ")}`;
 }
 
 function extractStation(detail?: string): string {
@@ -378,7 +378,7 @@ export function AdminCommandCenter({
     let alive = true;
     const loadAudit = async () => {
       try {
-        const rows = (await electron.audit.list(200)) as CommandAuditRow[];
+        const rows = (await electron.audit.list(200, { excludeTypes: ["presence_heartbeat"] })) as CommandAuditRow[];
         if (!alive) return;
         setAuditRows(rows.sort((a, b) => b.createdAt - a.createdAt));
       } catch {
@@ -393,32 +393,95 @@ export function AdminCommandCenter({
     };
   }, [electron]);
 
-  const liveStudentCount = useMemo(() => {
-    const cutoff = Date.now() - PRESENCE_WINDOW_MS;
-    const ids = new Set(
+  // Who is online comes from the check-ins: an open session whose PC has reported recently.
+  const [liveStudentIds, setLiveStudentIds] = useState<Set<string>>(() => new Set());
+  const [multiPcEmails, setMultiPcEmails] = useState<Set<string>>(() => new Set());
+  const liveStudentCount = liveStudentIds.size;
+
+  // Real fleet state: assigned stations plus who is checked in on each, refreshed every 30 s.
+  const [stations, setStations] = useState<ElectronStationRecord[]>([]);
+  const [openByLab, setOpenByLab] = useState<Record<string, Map<string, string>>>({});
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const [stationRows, ...perLab] = await Promise.all([
+          electron.station.list(),
+          ...COMLAB_IDS.map((id) => electron.attendance.list(id, 300)),
+        ]);
+        if (!alive) return;
+        setStations(stationRows);
+        const liveCutoff = Date.now() - PRESENCE_WINDOW_MS;
+        const live = new Set<string>();
+        for (const rows of perLab) {
+          for (const r of rows) {
+            if (r.studentEmail && !r.timeOut && r.lastSeenAt && Date.parse(r.lastSeenAt) >= liveCutoff) live.add(r.studentEmail);
+          }
+        }
+        setLiveStudentIds(live);
+        const openRows = perLab.flat().filter((r) => r.studentEmail && !r.timeOut);
+        setMultiPcEmails(
+          findMultiPcAccounts(
+            openRows.map((r) => ({
+              email: r.studentEmail as string,
+              label: `${r.comlabId ?? ""}/${r.workstationLabel ?? ""}`,
+              lastSeenAt: r.lastSeenAt ? Date.parse(r.lastSeenAt) : null,
+            })),
+            Date.now(),
+            PRESENCE_WINDOW_MS,
+          ),
+        );
+        const next: Record<string, Map<string, string>> = {};
+        COMLAB_IDS.forEach((id, i) => {
+          const open = new Map<string, string>();
+          for (const r of perLab[i]) {
+            if (r.studentEmail && !r.timeOut && !open.has(r.studentEmail)) open.set(r.studentEmail, r.workstationLabel || "");
+          }
+          next[id] = open;
+        });
+        setOpenByLab(next);
+      } catch {
+        /* keep the last good picture; the next poll retries */
+      }
+    };
+    void load();
+    const t = window.setInterval(() => void load(), 30_000);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+  }, [electron]);
+
+  const fleet = useMemo(() => {
+    const flagged = new Set(
       auditRows
         .filter(
           (r) =>
-            r.eventType === "presence_heartbeat" &&
+            r.createdAt >= Date.now() - 15 * 60 * 1000 &&
             r.actorRole === "student" &&
-            typeof r.createdAt === "number" &&
-            r.createdAt >= cutoff,
+            isCriticalEvent(r),
         )
-        .map((r) => r.actorUserId)
-        .filter(Boolean),
+        .map((r) => r.actorUserId),
     );
-    return ids.size;
-  }, [auditRows]);
+    return COMLAB_IDS.map((id) => {
+      const openSessions = openByLab[id] ?? new Map<string, string>();
+      const tiles = buildLabTiles({
+        stations,
+        comlabId: id,
+        openSessions,
+        liveEmails: liveStudentIds,
+        risk: {},
+        flaggedEmails: flagged,
+        multiPcEmails,
+        now: Date.now(),
+      });
+      return { id, label: getComlab(id).label, tiles, summary: summarizeLab(tiles, openSessions) };
+    });
+  }, [stations, openByLab, liveStudentIds, multiPcEmails, auditRows]);
 
   const occupancyData = useMemo(
-    () =>
-      COMLAB_IDS.map((id) => {
-        const def = getComlab(id);
-        const capacity = buildMonitoringPcs(def).length;
-        const occupied = id === labId ? Math.min(liveStudentCount, capacity) : 0;
-        return { lab: def.label, occupied, capacity };
-      }),
-    [labId, liveStudentCount],
+    () => fleet.map((f) => ({ lab: f.label, occupied: f.summary.occupied, capacity: f.summary.capacity })),
+    [fleet],
   );
 
   const liveFeedItems = useMemo(
@@ -429,6 +492,7 @@ export function AdminCommandCenter({
         station: extractStation(row.detail),
         user: row.actorUserId || "SYSTEM",
         msg: describeAuditEvent(row),
+        policy: policyTag(row.eventType),
         agoMin: Math.max(0, (Date.now() - row.createdAt) / 60000),
       })),
     [auditRows],
@@ -446,17 +510,13 @@ export function AdminCommandCenter({
         },
         {
           label: "Critical Events (15m)",
-          value: auditRows.filter(
-            (r) =>
-              r.createdAt >= Date.now() - 15 * 60 * 1000 &&
-              (r.eventType.includes("hard_failed") || r.eventType.includes("blocked") || r.eventType.includes("threat")),
-          ).length,
+          value: auditRows.filter((r) => r.createdAt >= Date.now() - 15 * 60 * 1000 && isCriticalEvent(r)).length,
           delta: 0,
           icon: ShieldAlert,
           color: "#e05c6a",
         },
         {
-          label: "Active Sessions (90s)",
+          label: "Active Sessions",
           value: liveStudentCount,
           delta: 0,
           icon: Users,
@@ -473,7 +533,7 @@ export function AdminCommandCenter({
     let high = 0;
     for (const row of auditRows) {
       if (row.createdAt < riskWindowStart) continue;
-      if (row.eventType.includes("hard_failed") || row.eventType.includes("blocked") || row.eventType.includes("threat")) {
+      if (isCriticalEvent(row)) {
         high += 1;
       } else if (
         row.eventType.includes("approved") ||
@@ -496,12 +556,7 @@ export function AdminCommandCenter({
     [auditRows],
   );
   const latestCriticalAt = useMemo(() => {
-    const row = auditRows.find(
-      (r) =>
-        r.eventType.includes("hard_failed") ||
-        r.eventType.includes("blocked") ||
-        r.eventType.includes("threat"),
-    );
+    const row = auditRows.find((r) => isCriticalEvent(r));
     return row?.createdAt ?? null;
   }, [auditRows]);
   const recentCriticalRows = useMemo(
@@ -522,23 +577,15 @@ export function AdminCommandCenter({
     return actions.slice(0, 3);
   }, [liveStudentCount, pendingCount, riskData]);
 
-  const fleetWorkstationGrids = useMemo(
-    () =>
-      COMLAB_IDS.map((id) => {
-        const def = getComlab(id);
-        return { id, label: def.label, statuses: buildDashboardStatuses(def) };
-      }),
-    [],
-  );
-
-  const fleetAccessNodes = useMemo(
-    () =>
-      COMLAB_IDS.map((id) => {
-        const def = getComlab(id);
-        return { id, label: def.label, nodes: buildAccessNodes(def) };
-      }),
-    [],
-  );
+  // What the policies are actually doing: audit events grouped by the behavior they enforce.
+  const enforcementByPolicy = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of auditRows) {
+      const id = behaviorForEvent(r.eventType);
+      if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return Object.values(POLICY_BASIS).map((p) => ({ policy: p, count: counts.get(p.id) ?? 0 }));
+  }, [auditRows]);
 
   return (
     <div className="h-full overflow-y-auto" style={{ background: "#0d1320", fontFamily: GROTESK }}>
@@ -789,7 +836,7 @@ export function AdminCommandCenter({
               Fleet Workstation Heatmap
             </p>
             <div className="space-y-3">
-              {fleetWorkstationGrids.map((lab) => (
+              {fleet.map((lab) => (
                 <div key={lab.id} className="flex items-center gap-3">
                   <span
                     className="w-20 shrink-0 text-[#4a6080] truncate"
@@ -797,25 +844,31 @@ export function AdminCommandCenter({
                   >
                     {lab.label}
                   </span>
-                  <div className="grid grid-cols-8 gap-1 flex-1">
-                    {lab.statuses.map((status, i) => (
-                      <span
-                        key={i}
-                        title={status}
-                        className="rounded-sm"
-                        style={{ background: DASHBOARD_STATUS_COLOR[status], aspectRatio: "1 / 1" }}
-                      />
-                    ))}
-                  </div>
+                  {lab.tiles.length === 0 ? (
+                    <span className="text-[#2a3a55]" style={{ fontSize: "9px", fontFamily: MONO }}>
+                      No PCs assigned yet
+                    </span>
+                  ) : (
+                    <div className="grid grid-cols-8 gap-1 flex-1">
+                      {lab.tiles.map((tile) => (
+                        <span
+                          key={tile.hostname}
+                          title={`${tile.id} · ${tile.status}${tile.student ? ` · ${tile.student}` : ""}`}
+                          className="rounded-sm"
+                          style={{ background: PC_STATUS_COLOR[tile.status], aspectRatio: "1 / 1" }}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
             <div className="flex items-center gap-4 mt-3 pt-3" style={{ borderTop: "1px solid #2a3a55" }}>
-              {(Object.keys(DASHBOARD_STATUS_COLOR) as DashboardTerminalStatus[]).map((status) => (
+              {(Object.keys(PC_STATUS_COLOR) as PcStatus[]).map((status) => (
                 <div key={status} className="flex items-center gap-1.5">
                   <span
                     className="w-2 h-2 rounded-sm shrink-0"
-                    style={{ background: DASHBOARD_STATUS_COLOR[status] }}
+                    style={{ background: PC_STATUS_COLOR[status] }}
                   />
                   <span className="text-[#4a6080]" style={{ fontSize: "8px", fontFamily: MONO }}>
                     {status.toUpperCase()}
@@ -829,43 +882,30 @@ export function AdminCommandCenter({
             className="rounded-[10px] p-5 border xl:col-span-6"
             style={{ background: "#1a2640", borderColor: "rgba(58,111,255,0.15)" }}
           >
-            <p className="text-[#c5d5ea] mb-3" style={{ fontSize: "13px" }}>
-              Access Governance Strip
+            <p className="text-[#c5d5ea] mb-1" style={{ fontSize: "13px" }}>
+              Policy Enforcement Activity
+            </p>
+            <p className="text-[#4a6080] mb-3" style={{ fontSize: "9px", fontFamily: MONO }}>
+              Events in the latest {auditRows.length} audit rows, grouped by the policy they enforce.
             </p>
             <div className="space-y-3">
-              {fleetAccessNodes.map((lab) => (
-                <div key={lab.id} className="flex items-center gap-3">
-                  <span
-                    className="w-20 shrink-0 text-[#4a6080] truncate"
-                    style={{ fontSize: "9px", fontFamily: MONO }}
-                  >
-                    {lab.label}
-                  </span>
-                  <div className="flex flex-wrap gap-1 flex-1">
-                    {lab.nodes.map((node) => (
-                      <span
-                        key={node.id}
-                        title={`${node.label}: ${node.status}`}
-                        className="rounded-full"
-                        style={{ background: ACCESS_NODE_COLOR[node.status], width: "6px", height: "6px" }}
-                      />
-                    ))}
+              {enforcementByPolicy.map(({ policy, count }) => {
+                const max = Math.max(1, ...enforcementByPolicy.map((e) => e.count));
+                return (
+                  <div key={policy.id}>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#c5d5ea]" style={{ fontSize: "11px" }}>{policy.label}</span>
+                      <span className="tabular-nums text-[#7eb5f5]" style={{ fontSize: "11px", fontFamily: MONO }}>{count}</span>
+                    </div>
+                    <div className="h-1.5 rounded-full mt-1" style={{ background: "#0f1828" }}>
+                      <div className="h-1.5 rounded-full" style={{ width: `${(count / max) * 100}%`, background: count > 0 ? "#3a6fff" : "transparent" }} />
+                    </div>
+                    <p className="text-[#4a6080] mt-0.5" style={{ fontSize: "8px", fontFamily: MONO }}>
+                      {policy.standards.map((s) => `${s.framework.startsWith("ISO") ? "ISO 27001" : "CIS"} ${s.control}`).join(" · ")}
+                    </p>
                   </div>
-                </div>
-              ))}
-            </div>
-            <div className="flex items-center gap-4 mt-3 pt-3 flex-wrap" style={{ borderTop: "1px solid #2a3a55" }}>
-              {(Object.keys(ACCESS_NODE_COLOR) as AccessNodeStatus[]).map((status) => (
-                <div key={status} className="flex items-center gap-1.5">
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ background: ACCESS_NODE_COLOR[status] }}
-                  />
-                  <span className="text-[#4a6080]" style={{ fontSize: "8px", fontFamily: MONO }}>
-                    {status.toUpperCase()}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>

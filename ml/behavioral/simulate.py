@@ -4,7 +4,7 @@ simulate.py
 Generates a labelled lab-session dataset for the behavioural anomaly
 detection model.
 
-WHY SIMULATED: the deployed prototype has produced only 7 real attendance
+WHY A SYNTHETIC REFERENCE DATASET: the deployed prototype has produced only 7 real attendance
 sessions and 332 audit rows to date (mostly presence heartbeats from
 development testing). That is far too little to train or honestly evaluate a
 classifier, and no public dataset describes RUNA's specific session
@@ -12,6 +12,12 @@ telemetry. This module therefore defines explicit generative processes for
 normal and anomalous lab sessions and samples from them. Reported metrics
 measure how separable those modelled behaviours are - they are NOT a claim
 about real-world detection accuracy. This must be stated as a limitation.
+
+REFERENCE BASIS: each anomalous archetype encodes a behavior that a recognised
+security control targets (removable media, unattended sessions, web filtering,
+shared credentials, access outside schedule). The archetype -> policy ->
+standard mapping lives in src/app/constants/policyMapping.ts and is checked
+against ARCHETYPES by policyMapping.test.mjs.
 
 DESIGN CONSTRAINT - avoiding the leakage trap: anomalies are drawn from five
 archetypes that each deviate on a DIFFERENT subset of features, and normal

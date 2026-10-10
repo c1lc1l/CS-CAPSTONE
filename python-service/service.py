@@ -25,6 +25,7 @@ Run standalone:
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import os
 import re
@@ -175,6 +176,22 @@ logging.basicConfig(level=logging.INFO, format="[service] %(message)s")
 log = logging.getLogger(__name__)
 
 app = Flask(__name__)
+
+# Per-launch secret that the Runa desktop passes to this process. The sidecar listens on loopback, which
+# any program on the PC can reach, so without this a student could script it directly (scan arbitrary
+# paths, relay AI calls, probe the models). When the variable is unset (standalone development) the
+# check is off.
+LOCAL_TOKEN = os.environ.get("RUNA_LOCAL_TOKEN", "").strip()
+
+
+@app.before_request
+def _require_local_token():
+    if not LOCAL_TOKEN or request.method == "OPTIONS":
+        return None
+    supplied = request.headers.get("X-Runa-Local", "")
+    if not hmac.compare_digest(supplied.encode("utf-8"), LOCAL_TOKEN.encode("utf-8")):
+        return jsonify(ok=False, error="unauthorized"), 401
+    return None
 
 # EICAR standard test string (embedded in many AV test files)
 EICAR_MARKER = b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE"
@@ -548,7 +565,7 @@ def ai_task():
             ragUsed=False,
         )
 
-    role = "admin" if role == "admin" else "student"
+    role = role if role in ("admin", "professor") else "student"
     try:
         max_tokens = int(max_tokens)
     except Exception:

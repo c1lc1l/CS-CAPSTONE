@@ -142,9 +142,21 @@ Tool ids exposed to the model: summarize_text, explain_concept, code_review, gen
 
 const ADMIN_PROMPT = `You are a bounded operational assistant for a laboratory administrator at PCU-Dasmariñas. You may summarize, recommend, and draft, but you may not directly execute any state-mutating action. Your tools are: summarize_audit, explain_alert, recommend_response, draft_policy, propose_action. All HIGH-risk actions you propose must be approved in the Approvals Queue, including by the same administrator you are speaking to. Do not pretend to have executed an action that you only proposed.`;
 
+/** Professors have no assistant in v1: the dashboard hides it, and an empty tool set keeps them from inheriting student tools. */
+const PROFESSOR_TOOLS: ReadonlyArray<ToolDefinition> = [];
+
+const PROFESSOR_PROMPT = `Assistant access is not enabled for faculty accounts.`;
+
+function toolsFor(role: AgentRole): ReadonlyArray<ToolDefinition> {
+  if (role === "admin") return ADMIN_TOOLS;
+  if (role === "professor") return PROFESSOR_TOOLS;
+  return STUDENT_TOOLS;
+}
+
 export function getAgentContext(role: AgentRole, userId: string): AgentContext {
-  const tools = role === "admin" ? ADMIN_TOOLS : STUDENT_TOOLS;
-  const systemPrompt = role === "admin" ? ADMIN_PROMPT : STUDENT_PROMPT;
+  const tools = toolsFor(role);
+  const systemPrompt =
+    role === "admin" ? ADMIN_PROMPT : role === "professor" ? PROFESSOR_PROMPT : STUDENT_PROMPT;
   return {
     role,
     userId,
@@ -157,6 +169,5 @@ export function findTool(
   role: AgentRole,
   toolId: string,
 ): ToolDefinition | undefined {
-  const tools = role === "admin" ? ADMIN_TOOLS : STUDENT_TOOLS;
-  return tools.find((t) => t.id === toolId);
+  return toolsFor(role).find((t) => t.id === toolId);
 }

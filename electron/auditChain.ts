@@ -34,6 +34,8 @@ export interface ChainableAuditRow {
   approverUserId?: string;
   riskTier?: string;
   confidenceScore?: number;
+  /** Machine that wrote the row (hostname@comlab). Absent on rows written before it existed. */
+  workstationId?: string;
   prevHash?: string;
   rowHash?: string;
 }
@@ -49,6 +51,9 @@ export interface AuditChainReport {
 
 /** Canonical serialization — field order is fixed so hashes are reproducible. */
 export function canonicalAuditPayload(row: ChainableAuditRow, prevHash: string): string {
+  // workstationId joins the payload only when present, so rows written before
+  // it existed keep the exact serialization (and hash) they were sealed with.
+  const workstation = row.workstationId ? [row.workstationId] : [];
   return JSON.stringify([
     row.id,
     row.createdAt,
@@ -62,6 +67,7 @@ export function canonicalAuditPayload(row: ChainableAuditRow, prevHash: string):
     row.approverUserId ?? "",
     row.riskTier ?? "",
     row.confidenceScore ?? "",
+    ...workstation,
     prevHash,
   ]);
 }

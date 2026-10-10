@@ -1,1 +1,1 @@
-export type ActorRole = "student" | "admin" | "system" | "agent";
+export type ActorRole = "student" | "admin" | "professor" | "system" | "agent";

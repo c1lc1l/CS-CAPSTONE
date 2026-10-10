@@ -22,6 +22,8 @@ import {
   type RunaAuditCategory,
 } from "./audit/runaAuditFormat";
 import type { ElectronAttendanceSessionRow, ElectronAuditChainReport } from "../../types/electron";
+import { buildCsv, triggerCsvDownload } from "../lib/csv";
+import { FieldDataExport } from "./FieldDataExport";
 
 const MONO = ADMIN_FONT_MONO;
 const GROTESK = ADMIN_FONT_SANS;
@@ -127,33 +129,6 @@ const RUNA_FILTER_CHIPS: { id: RunaAuditCategory; label: string; icon: typeof Fo
 
 const INSTITUTIONAL_PAGE_SIZE = 10;
 
-/** RFC 4180–style escaping; BOM helps Excel on Windows recognize UTF-8. */
-function escapeCsvCell(value: string | number | null | undefined): string {
-  const s = value === null || value === undefined ? "" : String(value);
-  if (/[",\r\n]/.test(s)) {
-    return `"${s.replace(/"/g, '""')}"`;
-  }
-  return s;
-}
-
-function buildCsv(rows: Array<Array<string | number | null | undefined>>): string {
-  const lines = rows.map((r) => r.map(escapeCsvCell).join(","));
-  return `\uFEFF${lines.join("\r\n")}`;
-}
-
-function triggerCsvDownload(filename: string, csvText: string): void {
-  const blob = new Blob([csvText], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.rel = "noopener";
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-}
-
 export function AuditTrailsPanel() {
   const electron = useElectron();
   const { labId, setLabId } = useAdminLab();
@@ -183,7 +158,7 @@ export function AuditTrailsPanel() {
 
   const refreshRuna = useCallback(async () => {
     try {
-      const rows = await electron.audit.list(200);
+      const rows = await electron.audit.list(300, { excludeTypes: ["presence_heartbeat"] });
       setRunaRows(rows as RunaAuditRow[]);
     } catch {
       setRunaRows([]);
@@ -1018,6 +993,7 @@ function ReportsSurface({ rows }: { rows: RunaAuditRow[] }) {
 
   return (
     <div className="p-6 space-y-4">
+      <FieldDataExport />
       <div className="space-y-1">
         <p className="text-[#c5d5ea]" style={{ fontSize: "13px", fontFamily: GROTESK }}>
           Institutional summary derived from the last {stats.total} audit event(s)

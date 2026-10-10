@@ -7,7 +7,7 @@ import { execFile } from "child_process";
 import type { ActorRole } from "./auditTypes";
 
 type RiskTier = "low" | "medium" | "high";
-type Role = "student" | "admin";
+type Role = "student" | "admin" | "professor";
 
 export type LogStructuredAudit = (row: {
   eventType: string;
@@ -19,21 +19,39 @@ export type LogStructuredAudit = (row: {
   riskTier?: RiskTier;
 }) => void;
 
-type ChromeViolation = { url: string; host: string; matchedBlocked: string };
+type ChromeViolation = { url: string; host: string; matchedBlocked: string; browser?: string };
 
-async function postSidecar<T>(port: number, path: string, body: unknown, timeoutMs: number): Promise<{ ok: boolean; data?: T; error?: string }> {
+async function postSidecar<T>(port: number, path: string, body: unknown, timeoutMs: number, extraHeaders: Record<string, string> = {}): Promise<{ ok: boolean; data?: T; error?: string }> {
   const { default: axios } = await import("axios");
   const url = `http://127.0.0.1:${port}${path.startsWith("/") ? path : `/${path}`}`;
   try {
     const res = await axios.post(url, body, {
       timeout: timeoutMs,
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...extraHeaders },
     });
     return { ok: true, data: res.data as T };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return { ok: false, error: msg };
   }
+}
+
+const BROWSER_PROCESS: Record<string, string> = {
+  chrome: "chrome.exe",
+  edge: "msedge.exe",
+  brave: "brave.exe",
+  firefox: "firefox.exe",
+};
+
+/** Closes the browser a violation came from. Unknown names fall back to Chrome. */
+export function terminateBrowserBestEffort(browser = "chrome"): Promise<void> {
+  const image = BROWSER_PROCESS[browser] ?? BROWSER_PROCESS.chrome;
+  if (process.platform === "win32") {
+    return new Promise((resolve) => {
+      execFile("taskkill", ["/IM", image, "/F", "/T"], { windowsHide: true }, () => resolve());
+    });
+  }
+  return terminateChromeBestEffort();
 }
 
 export function terminateChromeBestEffort(): Promise<void> {
@@ -52,6 +70,8 @@ type Session = { userId: string; role: Role; token: string; persistent: boolean;
 
 export function createStudentRuntimeEnforcement(opts: {
   pythonPort: number;
+  /** Headers the sidecar requires (its per-launch access token). */
+  sidecarHeaders?: Record<string, string>;
   pollIntervalMs: number;
   getSession: () => Session;
   getBlockedDomains: () => Promise<string[]>;
@@ -59,13 +79,26 @@ export function createStudentRuntimeEnforcement(opts: {
   notifyTray: (title: string, body: string) => void;
 }): { stop: () => void; runOnce: () => Promise<void> } {
   const { pythonPort, getSession, getBlockedDomains, logStructured, notifyTray } = opts;
+  const sidecarHeaders = opts.sidecarHeaders ?? {};
   let timer: ReturnType<typeof setInterval> | null = null;
   let stopped = false;
 
   const lastChromeKeys = new Set<string>();
   let lastUsbSignature = "";
 
+  // A slow sidecar must not let passes pile up and report the same event twice.
+  let running = false;
   const runOnce = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await runPass();
+    } finally {
+      running = false;
+    }
+  };
+
+  const runPass = async () => {
     if (stopped) return;
     const session = getSession();
     if (!session || session.role !== "student") return;
@@ -86,7 +119,7 @@ export function createStudentRuntimeEnforcement(opts: {
           violations?: ChromeViolation[];
           detail?: string;
           error?: string;
-        }>(pythonPort, "/enforcement/chrome-policy-check", { blockedDomains: blocked }, 20_000)
+        }>(pythonPort, "/enforcement/chrome-policy-check", { blockedDomains: blocked }, 20_000, sidecarHeaders)
       : { ok: false as const };
 
     if (chromeRes.ok && chromeRes.data?.violations?.length) {
@@ -96,24 +129,26 @@ export function createStudentRuntimeEnforcement(opts: {
         lastChromeKeys.add(key);
         if (lastChromeKeys.size > 32) lastChromeKeys.clear();
 
-        const desc = `Blocked site visit in Chrome: ${v.host} (policy: ${v.matchedBlocked}). Browser terminated.`;
+        const browserName = v.browser ?? "chrome";
+        const desc = `Blocked site visit in ${browserName}: ${v.host} (policy: ${v.matchedBlocked}). Browser terminated.`;
         logStructured({
           eventType: "browser_policy_enforcement",
           eventDescription: desc,
           threatLevel: "high",
           detail: JSON.stringify({
-            source: "chrome_history_probe",
+            source: "browser_history_probe",
+            browser: browserName,
             url: v.url,
             host: v.host,
             matchedBlocked: v.matchedBlocked,
-            action: "terminate_chrome",
+            action: "terminate_browser",
           }),
           actorUserId: uid,
           actorRole,
           riskTier: "high",
         });
         notifyTray("RUNA policy enforcement", desc);
-        await terminateChromeBestEffort();
+        await terminateBrowserBestEffort(browserName);
       }
     }
 
@@ -122,6 +157,7 @@ export function createStudentRuntimeEnforcement(opts: {
       "/enforcement/usb-mount-scan",
       {},
       45_000,
+      sidecarHeaders,
     );
     if (usbRes.ok && usbRes.data?.report) {
       const rep = usbRes.data.report as {

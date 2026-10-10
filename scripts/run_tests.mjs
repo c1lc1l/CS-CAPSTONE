@@ -1,0 +1,59 @@
+/**
+ * Runs every test suite in the repository and prints one summary.
+ *
+ *   npm test
+ *
+ * A suite is a command; any non-zero exit fails the run, but all suites still execute so one
+ * failure does not hide another. Each suite is listed once here, so adding a test file means
+ * adding a line, and a forgotten file is visible in review.
+ */
+
+import { spawnSync } from "node:child_process";
+
+const node = (file) => ["node", ["--no-warnings", file]];
+
+const SUITES = [
+  ["audit hash chain", ...node("electron/auditChain.test.mjs")],
+  ["exam mode", ...node("electron/examMode.test.mjs")],
+  ["clipboard history", ...node("electron/clipboardHistory.test.mjs")],
+  ["station designation", ...node("electron/stationDesignation.test.mjs")],
+  ["dispatch targets", ...node("electron/dispatchTarget.test.mjs")],
+  ["google sign-in", ...node("electron/googleSignIn.test.mjs")],
+  ["session policy", ...node("electron/sessionPolicy.test.mjs")],
+  ["cloud auth contract", ...node("electron/cloudAuth.test.mjs")],
+  ["login messages", ...node("src/app/auth/loginMessages.test.mjs")],
+  ["privacy notice", ...node("src/app/constants/privacyNotice.test.mjs")],
+  ["attendance status", ...node("src/app/attendance/attendanceStatus.test.mjs")],
+  ["roster import", ...node("src/app/attendance/rosterImport.test.mjs")],
+  ["policy mapping", ...node("src/app/constants/policyMapping.test.mjs")],
+  ["migrations list", ...node("src/app/constants/migrations.test.mjs")],
+  ["session features", ...node("src/app/agentic/sessionFeatures.test.mjs")],
+  ["lab status", ...node("src/app/lib/labStatus.test.mjs")],
+  ["critical events", ...node("src/app/lib/criticalEvents.test.mjs")],
+  ["field data", ...node("src/app/lib/fieldData.test.mjs")],
+  ["field export to evaluator", ...node("src/app/lib/fieldExport.e2e.test.mjs")],
+  ["sql migrations (real Postgres)", ...node("aws/supabase/migrations.test.mjs")],
+  ["sql bundle is current", "python", ["scripts/build_sql_bundle.py", "--check"]],
+  ["lambda handlers", "python", ["aws/lambda/test_lambdas.py"]],
+  ["sidecar local token", "python", ["python-service/test_local_token.py"]],
+  ["browser history probe", "python", ["python-service/test_browser_history.py"]],
+  ["field evaluation", "python", ["ml/behavioral/test_evaluate_field.py"]],
+];
+
+const failed = [];
+const started = Date.now();
+for (const [name, cmd, args] of SUITES) {
+  process.stdout.write(`\n=== ${name} ===\n`);
+  const r = spawnSync(cmd, args, { stdio: "inherit", shell: process.platform === "win32" });
+  if (r.status !== 0) failed.push(name);
+}
+
+const secs = ((Date.now() - started) / 1000).toFixed(1);
+console.log(`\n${"=".repeat(60)}`);
+if (failed.length === 0) {
+  console.log(`All ${SUITES.length} suites passed in ${secs}s.`);
+} else {
+  console.log(`${failed.length} of ${SUITES.length} suites FAILED in ${secs}s:`);
+  for (const f of failed) console.log(`  - ${f}`);
+}
+process.exit(failed.length === 0 ? 0 : 1);

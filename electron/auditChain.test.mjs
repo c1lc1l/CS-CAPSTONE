@@ -16,15 +16,24 @@ const { sealRow, verifyAuditChain, GENESIS_HASH } = require("../dist-electron/el
 let passed = 0;
 let failed = 0;
 
+const pending = [];
 function test(name, fn) {
+  const report = (err) => {
+    if (!err) {
+      console.log(`  PASS  ${name}`);
+      passed += 1;
+    } else {
+      console.log(`  FAIL  ${name}`);
+      console.log(`        ${err.message}`);
+      failed += 1;
+    }
+  };
   try {
-    fn();
-    console.log(`  PASS  ${name}`);
-    passed += 1;
+    const out = fn();
+    if (out && typeof out.then === "function") pending.push(out.then(() => report(null), report));
+    else report(null);
   } catch (err) {
-    console.log(`  FAIL  ${name}`);
-    console.log(`        ${err.message}`);
-    failed += 1;
+    report(err);
   }
 }
 
@@ -138,5 +147,46 @@ test("empty log verifies", () => {
   assert.equal(verifyAuditChain([]).ok, true);
 });
 
+test("rows without workstationId hash exactly as they did before the field existed", async () => {
+  const { createHash } = await import("node:crypto");
+  const base = makeRow(1);
+  const row = sealRow({ ...base }, undefined);
+  // The pre-workstationId serialization, written out independently of auditChain.ts.
+  const legacy = createHash("sha256")
+    .update(
+      JSON.stringify([
+        base.id,
+        base.createdAt,
+        base.eventType,
+        "",
+        "",
+        base.actorUserId,
+        base.actorRole,
+        base.detail,
+        "",
+        "",
+        base.riskTier,
+        "",
+        GENESIS_HASH,
+      ]),
+    )
+    .digest("hex");
+  assert.equal(row.rowHash, legacy, "legacy rows must keep verifying");
+  const withField = sealRow({ ...base, workstationId: "LAB-PC-05@08" }, undefined);
+  assert.notEqual(withField.rowHash, legacy, "workstationId must be covered by the hash");
+});
+
+test("changing a row's workstationId breaks the chain", () => {
+  const rows = buildChain(5).map((r, i) => (i === 2 ? { ...r, workstationId: "LAB-PC-05@08" } : r));
+  const sealed = [];
+  for (const r of rows) sealed.push(sealRow({ ...r, workstationId: r.workstationId }, sealed[sealed.length - 1]));
+  assert.equal(verifyAuditChain(sealed).ok, true);
+  sealed[2] = { ...sealed[2], workstationId: "OTHER-PC@08" };
+  const report = verifyAuditChain(sealed);
+  assert.equal(report.ok, false);
+  assert.equal(report.brokenAtIndex, 2);
+});
+
+await Promise.all(pending);
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

@@ -6,18 +6,19 @@
  */
 import { contextBridge, ipcRenderer } from "electron";
 
-type Role = "student" | "admin";
+type Role = "student" | "admin" | "professor";
 
 interface SessionPayload {
   userId: string;
   role: Role;
   token: string;
-  persistent: boolean;
   expiresAt: number;
+  displayName?: string;
 }
 
 interface AppSettings {
   kioskMode: boolean;
+  autoStart: boolean;
   theme: "dark" | "light";
   notifications: boolean;
 }
@@ -51,18 +52,68 @@ const api = {
   session: {
     get: (): Promise<SessionPayload | null> =>
       ipcRenderer.invoke("session:get"),
-    set: (payload: SessionPayload): Promise<boolean> =>
-      ipcRenderer.invoke("session:set", payload),
     clear: (): Promise<boolean> => ipcRenderer.invoke("session:clear"),
   },
 
   labStation: {
-    get: (): Promise<{ comlabId: string; workstationLabel: string }> =>
+    get: (): Promise<{ comlabId: string; workstationLabel: string; managed: boolean }> =>
       ipcRenderer.invoke("labStation:get"),
     set: (payload: { comlabId: string; workstationLabel: string }): Promise<{
       comlabId: string;
       workstationLabel: string;
     }> => ipcRenderer.invoke("labStation:set", payload),
+  },
+
+  station: {
+    self: (): Promise<string> => ipcRenderer.invoke("station:self"),
+    list: (): Promise<unknown[]> => ipcRenderer.invoke("station:list"),
+    set: (args: { hostname: string; comlabId: string; workstationLabel: string }): Promise<unknown> =>
+      ipcRenderer.invoke("station:set", args),
+    clear: (hostname: string): Promise<boolean> => ipcRenderer.invoke("station:clear", hostname),
+    setSettings: (args: { hostname: string; autoStart?: boolean; kiosk?: boolean; lockUntilSignIn?: boolean }): Promise<unknown> =>
+      ipcRenderer.invoke("station:settings-set", args),
+  },
+
+  auth: {
+    googleLogin: (): Promise<unknown> => ipcRenderer.invoke("auth:google-login"),
+    cancel: (): Promise<boolean> => ipcRenderer.invoke("auth:cancel"),
+    codeLogin: (code: string): Promise<unknown> => ipcRenderer.invoke("auth:code-login", code),
+  },
+
+  consent: {
+    get: (version: string): Promise<unknown> => ipcRenderer.invoke("consent:get", version),
+    accept: (version: string): Promise<boolean> => ipcRenderer.invoke("consent:accept", version),
+  },
+
+  codes: {
+    issue: (args: { comlabId: string; minutes?: number; maxUses?: number; note?: string }): Promise<unknown> =>
+      ipcRenderer.invoke("codes:issue", args),
+    list: (): Promise<unknown[]> => ipcRenderer.invoke("codes:list"),
+    revoke: (code: string): Promise<boolean> => ipcRenderer.invoke("codes:revoke", code),
+  },
+
+  accounts: {
+    list: (): Promise<unknown[]> => ipcRenderer.invoke("account:list"),
+    set: (args: { email: string; role: string; displayName?: string; active?: boolean }): Promise<unknown> =>
+      ipcRenderer.invoke("account:set", args),
+  },
+
+  privacy: {
+    export: (email?: string): Promise<unknown> => ipcRenderer.invoke("privacy:export", email),
+    erase: (email: string): Promise<unknown> => ipcRenderer.invoke("privacy:erase", email),
+    retentionSweep: (days: number): Promise<unknown> => ipcRenderer.invoke("retention:sweep", days),
+  },
+
+  overrides: {
+    list: (classId: number, since?: string): Promise<unknown[]> => ipcRenderer.invoke("overrides:list", classId, since),
+    set: (args: { classId: number; date: string; studentEmail: string; status: string; reason: string }): Promise<unknown> =>
+      ipcRenderer.invoke("overrides:set", args),
+    clear: (args: { classId: number; date: string; studentEmail: string }): Promise<boolean> =>
+      ipcRenderer.invoke("overrides:clear", args),
+  },
+
+  power: {
+    idleSeconds: (): Promise<number> => ipcRenderer.invoke("power:idle-seconds"),
   },
 
   attendance: {
@@ -72,11 +123,45 @@ const api = {
       comlabLabel: string;
       workstationLabel: string;
       professorName: string;
+      classId?: number | null;
     }): Promise<boolean> => ipcRenderer.invoke("attendance:checkIn", payload),
     checkOut: (payload: { studentEmail: string; comlabId: string }): Promise<boolean> =>
       ipcRenderer.invoke("attendance:checkOut", payload),
-    list: (comlabId: string, limit?: number): Promise<unknown[]> =>
-      ipcRenderer.invoke("attendance:list", comlabId, limit ?? 500),
+    list: (
+      comlabId: string,
+      limit?: number,
+      opts?: { classId?: number; since?: string },
+    ): Promise<unknown[]> => ipcRenderer.invoke("attendance:list", comlabId, limit ?? 500, opts),
+  },
+
+  classes: {
+    list: (filter?: { professorEmail?: string; comlabId?: string }): Promise<unknown[]> =>
+      ipcRenderer.invoke("classes:list", filter),
+    upsert: (cls: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke("classes:upsert", cls),
+    addException: (args: { classId: number; date: string; kind: string; startTime?: string; endTime?: string; note?: string }): Promise<unknown> =>
+      ipcRenderer.invoke("classes:exception-add", args),
+    removeException: (id: number): Promise<boolean> => ipcRenderer.invoke("classes:exception-remove", id),
+  },
+
+  exam: {
+    get: (comlabId: string): Promise<unknown> => ipcRenderer.invoke("exam:get", comlabId),
+    set: (args: {
+      comlabId: string;
+      enabled: boolean;
+      durationMin?: number;
+      classId?: number | null;
+    }): Promise<unknown> => ipcRenderer.invoke("exam:set", args),
+    report: (args: { comlabId: string; classId?: number; since: string; until: string }): Promise<unknown> =>
+      ipcRenderer.invoke("exam:report", args),
+  },
+
+  roster: {
+    list: (classId: number): Promise<unknown[]> => ipcRenderer.invoke("roster:list", classId),
+    risk: (emails: string[]): Promise<unknown[]> => ipcRenderer.invoke("roster:risk", emails),
+    replace: (
+      classId: number,
+      rows: { studentEmail: string; studentNo: string; fullName: string }[],
+    ): Promise<{ count: number }> => ipcRenderer.invoke("roster:replace", classId, rows),
   },
 
   settings: {
@@ -197,8 +282,8 @@ const api = {
       eventDescription?: string;
       threatLevel?: RiskTier;
     }): Promise<boolean> => ipcRenderer.invoke("audit:log", args),
-    list: (limit?: number): Promise<unknown[]> =>
-      ipcRenderer.invoke("audit:list", limit),
+    list: (limit?: number, opts?: { excludeTypes?: string[] }): Promise<unknown[]> =>
+      ipcRenderer.invoke("audit:list", limit, opts),
     verifyIntegrity: (): Promise<{
       ok: boolean;
       rowsChecked: number;
@@ -245,10 +330,25 @@ const api = {
       ipcRenderer.invoke("security:check-url", url),
     listQuarantinedUsb: (): Promise<Array<{ at: number; device: string; reason: string; approvalId?: string }>> =>
       ipcRenderer.invoke("security:list-quarantined-usb"),
+    removeBlockedDomain: (domain: string): Promise<string[]> =>
+      ipcRenderer.invoke("security:remove-blocked-domain", domain),
+  },
+
+  policy: {
+    adoptionList: (): Promise<unknown[]> => ipcRenderer.invoke("policy:adoption-list"),
+    adoptionSet: (args: {
+      behaviorId: string;
+      status: "proposed-baseline" | "confirmed";
+      documentRef: string;
+    }): Promise<unknown> => ipcRenderer.invoke("policy:adoption-set", args),
+  },
+
+  setup: {
+    schemaStatus: (): Promise<unknown[]> => ipcRenderer.invoke("setup:schema-status"),
   },
 
   on: (channel: string, listener: (...args: unknown[]) => void) => {
-    const validChannels = ["navigate", "notification:push", "usb:event", "session:force-logout"];
+    const validChannels = ["navigate", "notification:push", "usb:event", "session:force-logout", "session:idle-warning", "station:changed"];
     if (validChannels.includes(channel)) {
       ipcRenderer.on(channel, (_event, ...args) => listener(...args));
     }

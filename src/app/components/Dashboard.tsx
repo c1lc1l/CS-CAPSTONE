@@ -8,17 +8,28 @@ import {
   FileText,
   Bot,
   Inbox,
+  BookOpen,
+  Monitor,
+  ScrollText,
+  DatabaseZap,
+  KeyRound,
 } from "lucide-react";
 import { NotificationsMenu } from "../providers/NotificationProvider";
 import { AdminCommandCenter, SystemHealthWidget } from "./AdminCommandCenter";
 import { AdminLabProvider } from "../context/AdminLabContext";
 import { LabMonitoringPanel } from "./LabMonitoringPanel";
 import { AuditTrailsPanel } from "./AuditTrailsPanel";
+import { AdminClassesPanel } from "./AdminClassesPanel";
+import { StationSettings } from "./StationSettings";
+import { AdminStationsPanel } from "./AdminStationsPanel";
+import { AdminAccessPanel, useDailyRetentionSweep } from "./AdminAccessPanel";
+import { AdminPolicyPanel } from "./AdminPolicyPanel";
+import { AdminSetupPanel } from "./AdminSetupPanel";
+import { useSetupHealth, type SetupHealth } from "../hooks/useSetupHealth";
 import { ProductivityAssistant } from "./agentic/ProductivityAssistant";
 import { ApprovalsQueue } from "./agentic/ApprovalsQueue";
 import { PythonServiceBadge } from "./PythonServiceBadge";
 import { useElectron } from "../ipc/useElectron";
-import { findDemoUser } from "../auth/demoUsers";
 import { listPending } from "../agentic/approvalQueue";
 
 const MONO = "'Share Tech Mono', monospace";
@@ -34,9 +45,14 @@ type NavItem = {
 
 const navItems = (
   pending: number,
+  setupProblems: number,
 ): NavItem[] => [
   { id: "command-center", label: "COMMAND", icon: <LayoutGrid size={20} /> },
   { id: "lab-monitoring", label: "MONITORING", icon: <Activity size={20} /> },
+  { id: "stations", label: "STATIONS", icon: <Monitor size={20} /> },
+  { id: "policy", label: "POLICY", icon: <ScrollText size={20} /> },
+  { id: "classes", label: "CLASSES", icon: <BookOpen size={20} /> },
+  { id: "access", label: "ACCESS", icon: <KeyRound size={20} /> },
   { id: "audit-trails", label: "AUDIT", icon: <FileText size={20} /> },
   { id: "assistant", label: "ASSISTANT", icon: <Bot size={20} /> },
   {
@@ -45,6 +61,12 @@ const navItems = (
     icon: <Inbox size={20} />,
     badge: pending > 0 ? pending : undefined,
   },
+  {
+    id: "setup",
+    label: "SETUP",
+    icon: <DatabaseZap size={20} />,
+    badge: setupProblems > 0 ? setupProblems : undefined,
+  },
 ];
 
 function AdminContent({
@@ -52,13 +74,19 @@ function AdminContent({
   adminId,
   onApprovalsChange,
   pendingCount,
+  setupHealth,
 }: {
   active: string;
   adminId: string;
   onApprovalsChange?: () => void;
   pendingCount: number;
+  setupHealth: SetupHealth;
 }) {
   switch (active) {
+    case "policy":
+      return <AdminPolicyPanel />;
+    case "setup":
+      return <AdminSetupPanel health={setupHealth} />;
     case "assistant":
       return (
         <div className="h-full min-h-0 p-4 box-border">
@@ -73,6 +101,12 @@ function AdminContent({
       );
     case "lab-monitoring":
       return <LabMonitoringPanel />;
+    case "stations":
+      return <AdminStationsPanel />;
+    case "classes":
+      return <AdminClassesPanel />;
+    case "access":
+      return <AdminAccessPanel />;
     case "audit-trails":
       return <AuditTrailsPanel />;
     case "command-center":
@@ -90,6 +124,8 @@ export function Dashboard() {
   const [adminId, setAdminId] = useState("");
   const [adminDisplayName, setAdminDisplayName] = useState("System Administrator");
   const [pendingCount, setPendingCount] = useState(0);
+  const setupHealth = useSetupHealth();
+  useDailyRetentionSweep();
   const handleHealthResult = useCallback((_ok: boolean | null) => {
     // Right-pane health widget is informational only in this shell.
   }, []);
@@ -112,8 +148,7 @@ export function Dashboard() {
       const s = await api.session.get();
       if (s?.userId) {
         setAdminId(s.userId);
-        const u = findDemoUser(s.userId);
-        setAdminDisplayName(u?.displayName ?? s.userId);
+        setAdminDisplayName(s.displayName ?? s.userId);
       }
       await refreshPending();
     })();
@@ -124,7 +159,7 @@ export function Dashboard() {
     .toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
     .toUpperCase();
 
-  const items = navItems(pendingCount);
+  const items = navItems(pendingCount, setupHealth.missing.length);
   const activeLabel = items.find((n) => n.id === activeNav)?.label ?? "DASHBOARD";
 
   const handleLogout = async () => {
@@ -205,6 +240,21 @@ export function Dashboard() {
 
       <div className="h-[1px] bg-[#1a2640]" />
 
+      {(setupHealth.missing.length > 0 || setupHealth.error) && activeNav !== "setup" && (
+        <button
+          type="button"
+          onClick={() => setActiveNav("setup")}
+          className="w-full px-5 py-2 text-left shrink-0"
+          style={{ background: "#2a1418", borderBottom: "1px solid #e05c6a55", color: "#e8a0a8", fontSize: "11px", fontFamily: MONO }}
+        >
+          {setupHealth.error
+            ? "Database setup could not be checked. Open SETUP for details."
+            : `Database setup is incomplete (migration${setupHealth.missing.length === 1 ? "" : "s"} ${setupHealth.missing
+                .map((n) => String(n).padStart(3, "0"))
+                .join(", ")} missing). Some features will not work until it is applied. Open SETUP.`}
+        </button>
+      )}
+
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <aside
           className="flex flex-col items-center pt-4 pb-3 gap-1 border-r border-[#1a2640] shrink-0"
@@ -249,6 +299,7 @@ export function Dashboard() {
                 adminId={adminId || "admin@runa.edu.ph"}
                 onApprovalsChange={refreshPending}
                 pendingCount={pendingCount}
+                setupHealth={setupHealth}
               />
             </div>
 
@@ -278,6 +329,10 @@ export function Dashboard() {
                   </span>
                 </div>
               </div>
+
+              <div className="h-[1px] bg-[#1a2640]" />
+
+              <StationSettings />
 
               <div className="h-[1px] bg-[#1a2640]" />
 

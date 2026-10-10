@@ -4,9 +4,19 @@ import { useNotificationContext } from "../providers/NotificationProvider";
 import { useElectron } from "../ipc/useElectron";
 import { useAdminLab } from "../context/AdminLabContext";
 import { logAudit, proposeAction } from "../agentic/approvalQueue";
-import { buildSessionRecord } from "../agentic/sessionFeatures";
-import { COMLAB_DEFINITIONS, COMLAB_IDS, buildMonitoringPcs, getComlab, type ComlabId } from "../data/comlabs";
+import { useLivePresence } from "../hooks/useLivePresence";
+import { isCriticalEvent } from "../lib/criticalEvents";
+import { COMLAB_DEFINITIONS, getComlab, type ComlabId } from "../data/comlabs";
+import { buildLabTiles, findMultiPcAccounts } from "../lib/labStatus";
+import type { ElectronStationRecord } from "../../types/electron";
 import { PRESENCE_LIVE_WINDOW_MS as PRESENCE_WINDOW_MS } from "../constants/presence";
+import { findActiveClass } from "../attendance/attendanceStatus";
+import { useClassAttendance } from "../hooks/useClassAttendance";
+import { ClassAttendanceSummary } from "./attendance/ClassAttendanceCard";
+import { ExamModeControl } from "./attendance/ExamModeControl";
+import { POLICY_BASIS, behaviorForFeatures, describePolicyBasis } from "../constants/policyMapping";
+import { usePolicyAdoption } from "../hooks/usePolicyAdoption";
+import type { ElectronClassRow } from "../../types/electron";
 import { ADMIN_FONT_MONO, ADMIN_FONT_SANS, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "./admin/adminUiTokens";
 
 const MONO = ADMIN_FONT_MONO;
@@ -52,6 +62,7 @@ interface UrlVerdict {
 interface SessionRisk {
   probability: number;
   band: ThreatBand;
+  topFeatures: Array<{ feature: string; importance: number; value: unknown }>;
 }
 
 /** Session-facing names for the same three bands. */
@@ -97,11 +108,6 @@ interface UsbTimelineState {
   actionNote: string;
 }
 
-/** Stable baseline per lab — never recomputed on render. */
-const STATIC_PCS_BY_LAB: Record<ComlabId, MonitoringPc[]> = Object.fromEntries(
-  COMLAB_IDS.map((id) => [id, buildMonitoringPcs(getComlab(id))]),
-) as Record<ComlabId, MonitoringPc[]>;
-
 export function LabMonitoringPanel() {
   const { pushToast } = useNotificationContext();
   const api = useElectron();
@@ -113,37 +119,11 @@ export function LabMonitoringPanel() {
   }, [labId]);
 
   const labDef = getComlab(activeTab);
-  const [pcsBase, setPcsBase] = useState<MonitoringPc[]>(() => [...STATIC_PCS_BY_LAB[labId]]);
-  const [idleOverrideIds, setIdleOverrideIds] = useState<Set<string>>(() => new Set());
-  const [liveStudentIds, setLiveStudentIds] = useState<string[]>([]);
-  const [liveStudentPresence, setLiveStudentPresence] = useState<LiveStudentPresence[]>([]);
-  const [sessionRisk, setSessionRisk] = useState<Record<string, SessionRisk>>({});
-  const [presenceUpdatedAt, setPresenceUpdatedAt] = useState<number | null>(null);
+  const [stations, setStations] = useState<ElectronStationRecord[]>([]);
   const [recentWarning, setRecentWarning] = useState<string | null>(null);
 
-  useEffect(() => {
-    setPcsBase([...STATIC_PCS_BY_LAB[activeTab]]);
-    setIdleOverrideIds(new Set());
-  }, [activeTab]);
-
-  const pcs = useMemo(() => {
-    const overridden = pcsBase.map((p) => (idleOverrideIds.has(p.id) ? { ...p, status: "idle" as const } : p));
-    const activeSlots = liveStudentIds.length;
-    // Preserve idle overrides (post-containment) and the lab's seeded alert
-    // PC — only fill the remaining slots from live presence below.
-    return overridden.map((p, i) => {
-      if (p.status === "idle" || p.status === "alert") return p;
-      if (activeSlots <= 0) return { ...p, status: "offline" as const };
-      return { ...p, status: i < activeSlots ? ("active" as const) : ("offline" as const) };
-    });
-  }, [pcsBase, idleOverrideIds, liveStudentIds]);
   const [showAlert, setShowAlert] = useState(true);
   const [expandedPC, setExpandedPC] = useState<string | null>(null);
-
-  useEffect(() => {
-    const alertPc = pcs.find((p) => p.status === "alert");
-    setExpandedPC(alertPc?.id ?? pcs[0]?.id ?? null);
-  }, [pcs]);
   const [usbDevices, setUsbDevices] = useState<UsbDevice[]>([]);
   const [usbError, setUsbError] = useState<string | null>(null);
   const [usbBackendReady, setUsbBackendReady] = useState(false);
@@ -192,79 +172,120 @@ export function LabMonitoringPanel() {
     void refreshBlockedDomains();
   }, [api, refreshBlockedDomains]);
 
+  /** Open check-ins for the selected lab: email -> workstation. Null until loaded or when the lookup fails. */
+  const [openSessions, setOpenSessions] = useState<Map<string, string> | null>(null);
+  const [labClasses, setLabClasses] = useState<ElectronClassRow[]>([]);
+  const [multiPcEmails, setMultiPcEmails] = useState<Set<string>>(() => new Set());
+
+  // Liveness and behavioural risk for the students checked in to this lab. The main process fetches
+  // and scores only these students' rows, so a busy lab cannot push anyone out of a shared audit window.
+  const openEmails = useMemo(() => Array.from(openSessions?.keys() ?? []), [openSessions]);
+  const presence = useLivePresence(openEmails);
+  const liveStudentIds = presence.liveIds;
+  const sessionRisk = presence.risk;
+  const presenceUpdatedAt = presence.updatedAt;
+  const liveStudentPresence = useMemo<LiveStudentPresence[]>(
+    () => Object.entries(presence.lastSeen).map(([userId, lastSeenAt]) => ({ userId, lastSeenAt })),
+    [presence.lastSeen],
+  );
+
   useEffect(() => {
     let alive = true;
-    const syncPresence = async () => {
+    setOpenSessions(null);
+    const load = async () => {
       try {
-        const rows = (await api.audit.list(250)) as PresenceAuditRow[];
+        const [rows, classes, stationRows] = await Promise.all([
+          api.attendance.list(activeTab, 300),
+          api.classes.list({ comlabId: activeTab }),
+          api.station.list().catch(() => [] as ElectronStationRecord[]),
+        ]);
         if (!alive) return;
-        const cutoff = Date.now() - PRESENCE_WINDOW_MS;
-        const activeStudents = new Set(
-          rows
-            .filter(
-              (r) =>
-                r.eventType === "presence_heartbeat" &&
-                r.actorRole === "student" &&
-                typeof r.createdAt === "number" &&
-                r.createdAt >= cutoff,
-            )
-            .map((r) => r.actorUserId)
-            .filter(Boolean),
-        );
-        setLiveStudentIds(Array.from(activeStudents));
-        const latestByUser = new Map<string, number>();
-        rows
-          .filter((r) => r.eventType === "presence_heartbeat" && r.actorRole === "student")
-          .forEach((r) => {
-            const prev = latestByUser.get(r.actorUserId) ?? 0;
-            if (r.createdAt > prev) latestByUser.set(r.actorUserId, r.createdAt);
-          });
-        setLiveStudentPresence(
-          Array.from(latestByUser.entries()).map(([userId, lastSeenAt]) => ({ userId, lastSeenAt })),
-        );
-
-        // Behavioural anomaly scoring for each live session. Failures leave a
-        // student unscored rather than blocking the presence refresh.
-        const risks: Record<string, SessionRisk> = {};
-        for (const userId of activeStudents) {
-          const record = buildSessionRecord(rows, userId);
-          if (!record) continue;
-          const scored = await api.python.call<{ ok?: boolean; anomalyProbability?: number; band?: ThreatBand }>(
-            "/score-session",
-            record,
-            { method: "POST", timeoutMs: 10_000 },
-          );
-          if (scored.ok && scored.data?.ok && typeof scored.data.anomalyProbability === "number" && scored.data.band) {
-            risks[userId] = { probability: scored.data.anomalyProbability, band: scored.data.band };
+        const open = new Map<string, string>();
+        // Rows arrive newest first; keep the latest open check-in per student.
+        for (const r of rows) {
+          if (r.studentEmail && !r.timeOut && !open.has(r.studentEmail)) {
+            open.set(r.studentEmail, r.workstationLabel || "—");
           }
         }
-        if (alive) setSessionRisk(risks);
-        const latestWarn = rows.find(
-          (r) =>
-            (r.eventType.includes("hard_failed") ||
-              r.eventType.includes("blocked") ||
-              r.eventType.includes("threat")) &&
-            (() => {
-              if (!r.detail) return false;
-              try {
-                const parsed = JSON.parse(r.detail) as Record<string, unknown>;
-                return parsed.labId === activeTab || parsed.lab === activeTab || parsed.comlab === activeTab;
-              } catch {
-                return false;
-              }
-            })(),
+        setOpenSessions(open);
+        setMultiPcEmails(
+          findMultiPcAccounts(
+            rows
+              .filter((r) => r.studentEmail && !r.timeOut)
+              .map((r) => ({
+                email: r.studentEmail as string,
+                label: r.workstationLabel ?? "",
+                lastSeenAt: r.lastSeenAt ? Date.parse(r.lastSeenAt) : null,
+              })),
+            Date.now(),
+            PRESENCE_WINDOW_MS,
+          ),
         );
-        setRecentWarning(latestWarn ? latestWarn.eventType.replaceAll("_", " ") : null);
-        setPresenceUpdatedAt(Date.now());
+        setLabClasses(classes);
+        setStations(stationRows);
       } catch {
-        if (!alive) return;
-        setLiveStudentIds([]);
-        setLiveStudentPresence([]);
-        setRecentWarning(null);
+        if (alive) setOpenSessions(null);
       }
     };
-    void syncPresence();
-    const t = setInterval(() => void syncPresence(), 15_000);
+    void load();
+    const t = setInterval(() => void load(), 15_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [activeTab, api]);
+
+  const activeClass = useMemo(
+    () => findActiveClass(labClasses, activeTab, Date.now()),
+    [labClasses, activeTab],
+  );
+  const classAttendance = useClassAttendance(activeClass);
+  const policyAdoption = usePolicyAdoption();
+
+  // The grid is built only from assigned stations, check-ins, heartbeats and model bands.
+  const pcs = useMemo(
+    () =>
+      buildLabTiles({
+        stations,
+        comlabId: activeTab,
+        openSessions: openSessions ?? new Map<string, string>(),
+        liveEmails: new Set(liveStudentIds),
+        risk: Object.fromEntries(Object.entries(sessionRisk).map(([k, v]) => [k, { band: v.band, probability: v.probability }])),
+        multiPcEmails,
+        now: Date.now(),
+      }),
+    [stations, activeTab, openSessions, liveStudentIds, sessionRisk, presenceUpdatedAt, multiPcEmails],
+  );
+  const alertTile = pcs.find((p) => p.id === expandedPC && p.status === "alert") ?? null;
+
+  useEffect(() => {
+    const alertPc = pcs.find((p) => p.status === "alert");
+    setExpandedPC((prev) => (prev && pcs.some((p) => p.id === prev) ? prev : (alertPc?.id ?? null)));
+  }, [pcs]);
+
+  // The latest policy event for this lab. Heartbeats are left out so they cannot hide it.
+  useEffect(() => {
+    let alive = true;
+    const look = async () => {
+      try {
+        const rows = (await api.audit.list(200, { excludeTypes: ["presence_heartbeat"] })) as PresenceAuditRow[];
+        if (!alive) return;
+        const latest = rows.find((r) => {
+          if (!isCriticalEvent(r) || !r.detail) return false;
+          try {
+            const parsed = JSON.parse(r.detail) as Record<string, unknown>;
+            return parsed.labId === activeTab || parsed.lab === activeTab || parsed.comlab === activeTab || parsed.comlabId === activeTab;
+          } catch {
+            return false;
+          }
+        });
+        setRecentWarning(latest ? latest.eventType.replaceAll("_", " ") : null);
+      } catch {
+        if (alive) setRecentWarning(null);
+      }
+    };
+    void look();
+    const t = setInterval(() => void look(), 15_000);
     return () => {
       alive = false;
       clearInterval(t);
@@ -487,29 +508,33 @@ export function LabMonitoringPanel() {
   }, [actorId, api, pushToast, refreshBlockedDomains, urlInput]);
 
   const sessionStr = useMemo(() => {
-    const range = labDef.timeRange;
-    const m = range.match(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/);
-    if (!m) return "--:--";
-    const [, sh, sm, eh, em] = m;
+    if (!activeClass) return "--:--";
+    const [eh, em] = activeClass.endTime.split(":").map(Number);
     const now = new Date();
-    const start = new Date(now);
-    start.setHours(Number(sh), Number(sm), 0, 0);
     const end = new Date(now);
-    end.setHours(Number(eh), Number(em), 0, 0);
-    const diff = Math.max(0, Math.floor((end.getTime() - now.getTime()) / 1000));
-    if (now < start || now > end) return "--:--";
-    const mins = Math.floor(diff / 60);
+    end.setHours(eh, em, 0, 0);
+    const mins = Math.max(0, Math.floor((end.getTime() - now.getTime()) / 60_000));
     return `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
-  }, [labDef.timeRange]);
+  }, [activeClass, presenceUpdatedAt]);
 
-  const prof = {
-    name: labDef.professorName,
-    subject: labDef.subject,
-    timeRange: labDef.timeRange,
-  };
-  const attendance = useMemo(
-    () =>
-      liveStudentPresence
+  const prof = activeClass
+    ? {
+        name: activeClass.professorName || activeClass.professorEmail,
+        subject: `${activeClass.courseCode} ${activeClass.section}`.trim() + (activeClass.subject ? ` · ${activeClass.subject}` : ""),
+        timeRange: `${activeClass.startTime} — ${activeClass.endTime}`,
+      }
+    : {
+        name: "—",
+        subject: "No class in session",
+        timeRange: "--:--",
+      };
+  // Students checked in to this lab. A student with a recent heartbeat is ONLINE,
+  // otherwise NO SIGNAL. If the check-in lookup failed, fall back to raw presence.
+  const attendance = useMemo(() => {
+    const lastSeen = new Map(liveStudentPresence.map((p) => [p.userId, p.lastSeenAt]));
+    const live = new Set(liveStudentIds.map((e) => e.toLowerCase()));
+    if (openSessions === null) {
+      return [...liveStudentPresence]
         .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
         .map((row, i) => ({
           name: row.userId,
@@ -518,9 +543,20 @@ export function LabMonitoringPanel() {
           ip: "live-client",
           status: "ONLINE",
           color: "#4ac77e",
-        })),
-    [liveStudentPresence],
-  );
+        }));
+    }
+    return Array.from(openSessions.entries())
+      .map(([email, pc]) => ({
+        name: email,
+        id: email,
+        pc,
+        ip: "checked in",
+        status: live.has(email.toLowerCase()) ? "ONLINE" : "NO SIGNAL",
+        color: live.has(email.toLowerCase()) ? "#4ac77e" : "#4a6080",
+        seen: lastSeen.get(email) ?? lastSeen.get(email.toLowerCase()) ?? 0,
+      }))
+      .sort((a, b) => b.seen - a.seen);
+  }, [liveStudentPresence, liveStudentIds, openSessions]);
   const activeCount = pcs.filter((p) => p.status === "active").length;
 
   return (
@@ -771,6 +807,7 @@ export function LabMonitoringPanel() {
               </p>
               <p className="text-[#4a6080]" style={{ fontSize: "9px", fontFamily: MONO }}>
                 engine: {urlVerdict.engine}
+                {urlVerdict.band !== "benign" && ` · ${describePolicyBasis("risky_url", policyAdoption.statusOf("risky_url"))}`}
                 {urlVerdict.topFeatures.length > 0 &&
                   ` · top signals: ${urlVerdict.topFeatures
                     .map((f) => `${f.feature}=${typeof f.value === "number" ? Number(f.value.toFixed(2)) : String(f.value)}`)
@@ -845,12 +882,19 @@ export function LabMonitoringPanel() {
           </div>
         )}
 
+        <ExamModeControl comlabId={activeTab} classId={activeClass?.id ?? null} />
+
         <div className="grid grid-cols-3 gap-5">
           {/* Workstation Layout */}
           <div className="col-span-2 rounded-xl p-5 border" style={{ background: "#111d30", borderColor: "#1e2e48" }}>
             <div className="flex items-center justify-between mb-4">
               <span className="text-[#c5d5ea]" style={{ fontSize: "13px" }}>Lab Workstation Layout</span>
             </div>
+            {pcs.length === 0 && (
+              <p className="text-center text-[#4a6080] py-8" style={{ fontSize: "11px", fontFamily: MONO }}>
+                No PCs are assigned to {labDef.label}. Assign machines in the STATIONS tab and they will appear here.
+              </p>
+            )}
             <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(6, 1fr)" }}>
               {pcs.map((pc) => {
                 const style = PC_STATUS_STYLE[pc.status];
@@ -860,6 +904,7 @@ export function LabMonitoringPanel() {
                 return (
                   <div
                     key={pc.id}
+                    title={`${pc.hostname}${pc.student ? ` · ${pc.student}` : ""}`}
                     className="rounded-md p-2 flex flex-col items-center gap-1 cursor-pointer hover:brightness-110 transition-all"
                     style={{
                       background: style.bg,
@@ -887,33 +932,50 @@ export function LabMonitoringPanel() {
             </div>
 
             {/* Expanded PC Alert Details */}
-            {expandedPC && pcs.find(p => p.id === expandedPC)?.status === "alert" && (
+            {alertTile && (
               <div className="mt-4 p-4 rounded-lg border" style={{ background: "#1a0d1a", borderColor: "#e05c6a50" }}>
                 <div className="flex items-start gap-3">
                   <AlertTriangle size={16} className="text-[#e05c6a] mt-0.5" />
                   <div className="flex-1">
                     <p className="text-[#e05c6a]" style={{ fontSize: "11px", fontFamily: MONO }}>
-                      HIGH ALERT: {expandedPC}
+                      SESSION FLAGGED: {alertTile.id}
                     </p>
-                    <p className="text-[#a07080] mt-1.5" style={{ fontSize: "10px" }}>
-                      Live warning source from shared audit stream: {recentWarning ?? "security warning"}.
-                      This panel reflects governed app-context response, not host-level forensic certainty.
-                    </p>
+                    {alertTile.multiPc && (
+                      <p className="text-[#e8a83a] mt-1.5" style={{ fontSize: "10px" }}>
+                        {alertTile.student} is signed in on more than one PC right now. That can mean shared credentials or a
+                        session left open on another machine.
+                      </p>
+                    )}
+                    {alertTile.band !== null && (
+                      <p className="text-[#a07080] mt-1.5" style={{ fontSize: "10px" }}>
+                        The behavioural model flagged {alertTile.student ?? "this session"}
+                        {alertTile.probability !== null ? ` (${Math.round(alertTile.probability * 100)}% anomalous)` : ""}.
+                        It is a prototype trained on a synthetic reference dataset, so treat this as a prompt for staff review,
+                        not a finding.
+                      </p>
+                    )}
                     <div className="flex items-center gap-3 mt-3">
                       <div>
-                        <p className="text-[#4a6080]" style={{ fontSize: "8px", fontFamily: MONO }}>THREAT LEVEL</p>
-                        <p className="text-[#e05c6a]" style={{ fontSize: "10px", fontFamily: MONO }}>CRITICAL</p>
+                        <p className="text-[#4a6080]" style={{ fontSize: "8px", fontFamily: MONO }}>MACHINE</p>
+                        <p className="text-[#c5d5ea]" style={{ fontSize: "10px", fontFamily: MONO }}>{alertTile.hostname}</p>
                       </div>
                       <div>
-                        <p className="text-[#4a6080]" style={{ fontSize: "8px", fontFamily: MONO }}>DETECTION TIME</p>
-                        <p className="text-[#c5d5ea]" style={{ fontSize: "10px", fontFamily: MONO }}>
-                          {new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-                        </p>
+                        <p className="text-[#4a6080]" style={{ fontSize: "8px", fontFamily: MONO }}>STUDENT</p>
+                        <p className="text-[#c5d5ea]" style={{ fontSize: "10px", fontFamily: MONO }}>{alertTile.student ?? "—"}</p>
                       </div>
-                      <div>
-                        <p className="text-[#4a6080]" style={{ fontSize: "8px", fontFamily: MONO }}>STATUS</p>
-                        <p className="text-[#e8821a]" style={{ fontSize: "10px", fontFamily: MONO }}>UNDER REVIEW</p>
-                      </div>
+                      {(() => {
+                        const behavior = alertTile.student
+                          ? behaviorForFeatures(sessionRisk[alertTile.student]?.topFeatures ?? [])
+                          : null;
+                        return behavior ? (
+                          <div>
+                            <p className="text-[#4a6080]" style={{ fontSize: "8px", fontFamily: MONO }}>POLICY BASIS</p>
+                            <p className="text-[#7eb5f5]" style={{ fontSize: "10px", fontFamily: MONO }} title={describePolicyBasis(behavior, policyAdoption.statusOf(behavior))}>
+                              {POLICY_BASIS[behavior].label}
+                            </p>
+                          </div>
+                        ) : null;
+                      })()}
                     </div>
                   </div>
                   <button
@@ -954,7 +1016,20 @@ export function LabMonitoringPanel() {
                 </button>
               </div>
             </div>
+            {activeClass && classAttendance.rows.length > 0 && (
+              <div className="mb-4">
+                <p className="text-[#4a6080] mb-2" style={{ fontSize: "9px", fontFamily: MONO }}>
+                  {prof.subject} · roster of {classAttendance.summary.rosterSize}
+                </p>
+                <ClassAttendanceSummary summary={classAttendance.summary} />
+              </div>
+            )}
             <div className="space-y-3">
+              {attendance.length === 0 && (
+                <p className="text-center text-[#4a6080] py-4" style={{ fontSize: "10px", fontFamily: MONO }}>
+                  No students are checked in to {labDef.label} right now.
+                </p>
+              )}
               {attendance.map((a, i) => (
                 <div
                   key={i}
@@ -975,7 +1050,7 @@ export function LabMonitoringPanel() {
                     <div className="flex items-center gap-2 mt-1.5">
                       <span
                         className="px-1.5 py-0.5 rounded"
-                        title="Behavioural anomaly model - prototype trained on simulated sessions"
+                        title="Behavioural anomaly model - prototype trained on a synthetic reference dataset"
                         style={{
                           background: `${BAND_STYLE[sessionRisk[a.id].band].color}22`,
                           color: BAND_STYLE[sessionRisk[a.id].band].color,
@@ -991,6 +1066,20 @@ export function LabMonitoringPanel() {
                       </span>
                     </div>
                   )}
+                  {sessionRisk[a.id] && sessionRisk[a.id].band !== "benign" && (() => {
+                    const behavior = behaviorForFeatures(sessionRisk[a.id].topFeatures);
+                    return behavior ? (
+                      <p
+                        className="mt-1 text-[#4a6fa5]"
+                        style={{ fontSize: "8px", fontFamily: MONO }}
+                        title={describePolicyBasis(behavior, policyAdoption.statusOf(behavior))}
+                      >
+                        Policy basis: {POLICY_BASIS[behavior].label} ·{" "}
+                        {POLICY_BASIS[behavior].standards[0].framework.startsWith("ISO") ? "ISO 27001" : "CIS"}{" "}
+                        {POLICY_BASIS[behavior].standards[0].control}
+                      </p>
+                    ) : null;
+                  })()}
                   <div className="flex items-center justify-between mt-1">
                     <span className="text-[#2a3a55]" style={{ fontSize: "9px", fontFamily: MONO }}>{a.pc}</span>
                     <span className="text-[#2a3a55]" style={{ fontSize: "9px", fontFamily: MONO }}>
@@ -1002,7 +1091,7 @@ export function LabMonitoringPanel() {
             </div>
             <p className="text-[#4a6080] mt-3 text-center" style={{ fontSize: "9px", fontFamily: MONO }}>
               Active sessions shown from current lab audit evidence. Session risk comes from the behavioural anomaly
-              model, a prototype trained on simulated sessions.
+              model, a prototype trained on a synthetic reference dataset modeled on lab-security standards.
             </p>
           </div>
         </div>
@@ -1030,23 +1119,21 @@ export function LabMonitoringPanel() {
                   onClick={() => {
                     void (async () => {
                       setContainBusy(true);
-                      const target =
-                        (expandedPC && pcs.find((p) => p.id === expandedPC)?.status === "alert" && expandedPC) ||
-                        pcs.find((p) => p.status === "alert")?.id ||
-                        null;
-                      if (!target) {
-                        pushToast("No alert session selected for containment", "info");
+                      const tile = alertTile ?? pcs.find((p) => p.status === "alert") ?? null;
+                      if (!tile) {
+                        pushToast("No flagged session to contain", "info");
                         setContainBusy(false);
                         return;
                       }
+                      const target = tile.id;
                       const proposal = await proposeAction(
                         {
                           type: "lock_cluster",
                           scope: "lab",
                           reversible: true,
-                          payload: { labId: activeTab, targetPc: target, source: "system_flag" },
+                          payload: { labId: activeTab, targetPc: target, targetHostname: tile.hostname, source: "model_flag" },
                           confidence: 0.88,
-                          reasoning: `Containment requested from lab monitoring for ${target} in ${labDef.label}.`,
+                          reasoning: `Containment requested for ${target} (${tile.hostname}) in ${labDef.label}${tile.student ? `, signed in as ${tile.student}` : ""}.`,
                         },
                         actorId,
                         "admin",
@@ -1064,14 +1151,14 @@ export function LabMonitoringPanel() {
                         eventType: "containment_requested",
                         detail: JSON.stringify({
                           targetPc: target,
-                          source: "system_flag",
+                          targetHostname: tile.hostname,
+                          source: "model_flag",
                           proposalId: proposal.autoExecuted ? null : proposal.request.id,
                         }),
                         actorUserId: actorId,
                         actorRole: "admin",
                         riskTier: "high",
                       });
-                      setIdleOverrideIds((prev) => new Set(prev).add(target));
                       setContainBusy(false);
                     })();
                   }}
