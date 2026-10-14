@@ -78,6 +78,9 @@ const api = {
     googleLogin: (): Promise<unknown> => ipcRenderer.invoke("auth:google-login"),
     cancel: (): Promise<boolean> => ipcRenderer.invoke("auth:cancel"),
     codeLogin: (code: string): Promise<unknown> => ipcRenderer.invoke("auth:code-login", code),
+    config: (): Promise<unknown> => ipcRenderer.invoke("auth:config"),
+    classLogin: (args: { code: string; identity?: string; name?: string }): Promise<unknown> => ipcRenderer.invoke("auth:class-code", args),
+    adminLogin: (args: { email: string; passphrase: string }): Promise<unknown> => ipcRenderer.invoke("auth:admin-login", args),
   },
 
   consent: {
@@ -138,6 +141,7 @@ const api = {
     list: (filter?: { professorEmail?: string; comlabId?: string }): Promise<unknown[]> =>
       ipcRenderer.invoke("classes:list", filter),
     upsert: (cls: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke("classes:upsert", cls),
+    rotateCode: (args: { classId: number; which: "join" | "faculty" }): Promise<string> => ipcRenderer.invoke("classes:rotate-code", args),
     addException: (args: { classId: number; date: string; kind: string; startTime?: string; endTime?: string; note?: string }): Promise<unknown> =>
       ipcRenderer.invoke("classes:exception-add", args),
     removeException: (id: number): Promise<boolean> => ipcRenderer.invoke("classes:exception-remove", id),

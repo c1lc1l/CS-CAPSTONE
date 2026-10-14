@@ -35,3 +35,6 @@ nul
 # Local ad-hoc bundles (not source)
 release.rar
 build_win.log
+
+# Built into the exe at build time; holds the shared key. Never commit.
+runa.config.json

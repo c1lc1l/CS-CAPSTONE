@@ -8,8 +8,8 @@ How to run Runa on real lab PCs and turn what happens into Chapter 4 results. Fo
 2. On the admin dashboard open **SETUP**. It must show every migration as applied and no banner at the top. If it does not, stop and fix that first (see the checklist).
 3. Open **STATIONS**. Every PC you will use must be listed, assigned, and show **online**; no "unassigned" or "duplicate label" warnings. A PC that is missing has not had Runa started on it yet, or its `.env` has no `RUNA_API_KEY`. A PC with a warning about a changed hardware identity was cloned, re-imaged or swapped: check its label.
 4. Check hostnames are unique (`hostname` in a terminal on each PC). Cloned lab images with identical hostnames count as one machine, which would hide shared-credential use (scenario B4). Lab PCs here are not restored on reboot, so also sign out of Runa at the end of every run: whatever a person does not sign out of stays open for the next person until the idle timeout.
-5. Sign in as the professor with their @pcu.edu.ph Google account (an administrator must have added them under **ACCESS**, or assigned them to a class). In **Classes** make sure the class exists with the right comlab, days, times and grace period; in **Roster** import the roster CSV (`student_email, student_no, full_name`; the **CSV template** button downloads one).
-6. Use a different student @pcu.edu.ph account for each behavior scenario so sessions do not blend. Any account on the school domain works; nothing needs to be created in advance. Testers should know that signing in asks them to accept the privacy notice once.
+5. Sign in as the professor with the **faculty code** for the class (an administrator creates the class and gives you the code: **CLASSES → Codes**). In **Classes** make sure the class exists with the right comlab, days, times and grace period; in **Roster** import the roster CSV (`student_email, student_no, full_name`; the **CSV template** button downloads one).
+6. Use a different student for each behavior scenario so sessions do not blend. Each tester signs in with the class's student code and their own student number (they must be on the roster, or use their @pcu.edu.ph email to be recorded as a walk-in). Testers should know that signing in asks them to accept the privacy notice once.
 7. Confirm **Win+V** clipboard history behavior (scenario C5) once per PC image before the first exam-mode test.
 
 ## 1. What each test checks
@@ -41,12 +41,14 @@ Run each scenario on a **separate PC and account** where possible, for at least 
 | E1 | PC-targeted lock | Admin flags a session (or proposes a lock) for one PC and approves it | Only that PC locks within about 10 s; other PCs in the lab are untouched |
 | E2 | Station assignment | Admin changes a PC's label in **STATIONS** | The PC adopts it within about a minute; attendance rows afterwards carry the new label; the student-side fields are read-only |
 | E3 | Duplicate label | Admin tries to give a second PC an already-used label | Refused, naming the PC that holds it |
-| F1 | Wrong account | Sign in with a Google account that does not end in @pcu.edu.ph | Refused with a clear message; a `login_failed` row in the audit log |
+| F1 | Wrong code | Sign in with a made-up class code, then with a real code on a PC in another lab, then after the class ended | Each refused with its own clear message; `login_failed` rows in the audit log |
 | F2 | Student isolation | Student opens the audit panel in their dashboard | Shows only their own events |
 | F3 | No DevTools | On the packaged build press Ctrl+Shift+I and F12 | Nothing opens |
-| G1 | Google sign-in | Student clicks **Sign in with Google** | A private browser window opens on Google; after sign-in the Runa window comes forward already signed in; no password is typed into Runa |
-| G2 | Shared-PC hygiene | Student A signs out; student B clicks sign-in on the same PC | B is asked for their own Google account (A's session is not reused) |
-| G3 | Role from the account | Professor and admin sign in with their own accounts | Each lands on their own dashboard; a student account never reaches the faculty or admin routes |
+| G1 | Student code | Student enters the class code and their student number during the class | Signed in, present for the professor; the session ends shortly after the class ends |
+| G2 | Shared-PC hygiene | Student A signs out; student B signs in on the same PC | B is recorded as B; A's data is not visible; the PC holds no sign-in codes (the cache is blanked) |
+| G3 | Roles | Professor (faculty code) and admin (email + passphrase) sign in | Each lands on their own dashboard; the student code never gives a faculty session; a student never reaches the faculty or admin routes |
+| G3b | Guessing | Enter 9 wrong codes with the same student number | "Too many attempts" is shown; it clears after about ten minutes |
+| G3c | Rotating a code | Professor or admin presses **New code** | The old code is refused immediately; the new one works |
 | G4 | Privacy notice | New student signs in | Notice shown before anything else; **I do not agree** signs them out; accepting once is remembered for them on any PC, not for the PC |
 | G5 | Idle sign-out | Student leaves the PC untouched | Warning at 25 minutes, signed out at 30; not during exam mode |
 | G6 | Visitor code | Professor issues a code for the lab; a guest uses it on a PC in that lab and on a PC in another lab | Works in the right lab once (or as many times as set), refused in the other lab and after expiry or revoke |
@@ -128,7 +130,7 @@ Chapter 5 should say which scenarios the model could and could not detect, which
 - Workstations are told apart by hostname plus comlab. Cloned images with identical hostnames count as one machine.
 - Exam mode clears the clipboard every 100 ms. A macro that copies and pastes faster than that, a photo of the screen, or typing the text by hand are not blocked.
 - Audit history available to the export is the latest 1,000 events. Export at the end of each test day.
-- Sign-in is Google (verified by the cloud) and every role comes from a signed session token, so extracting the shared key from a PC does not let anyone act as staff. A student who is also an administrator's account holder is only as safe as that Google account.
+- Sign-in is by class code, so identity is **self-asserted**: a student types their student number or email and nothing proves it is them. One student can sign in as another on the roster. The code, the lab, the schedule and the two-PC alert limit this; they do not prevent it. Roles come from a signed session token, so extracting the shared key from a PC does not let anyone act as staff.
 - Lab PCs sign in to Windows automatically with a shared Windows account, so Runa cannot tell students apart until they sign in to Runa; nothing stops a student from using the PC without signing in unless **Full-screen sign-in gate** is on for it.
 - Private browser windows leave no history and are not seen by the blocked-site probe unless Windows policy disables them.
 - The OS idle time sent with each heartbeat is shown to the reviewer in the field export (`max_idle_min`) but the model was not trained on it.

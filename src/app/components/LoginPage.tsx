@@ -4,7 +4,7 @@ import { Shield, KeyRound, LogIn, AlertTriangle, Loader2, ShieldCheck } from "lu
 import { useElectron } from "../ipc/useElectron";
 import { checkInForStation } from "../attendance/checkInForStation";
 import { describeSessionEnd, describeSignInError } from "../auth/loginMessages";
-import type { ElectronRole } from "../../types/electron";
+import type { ElectronLoginResult, ElectronRole } from "../../types/electron";
 
 const MONO = "'Share Tech Mono', monospace";
 const GROTESK = "'Exo 2', sans-serif";
@@ -16,29 +16,58 @@ const ROLE_HOME: Record<ElectronRole, string> = {
   student: "/student-dashboard",
 };
 
+type Mode = "student" | "faculty" | "admin";
 type Phase = "idle" | "waiting" | "finishing";
+
+const MODES: { id: Mode; label: string }[] = [
+  { id: "student", label: "Student" },
+  { id: "faculty", label: "Faculty" },
+  { id: "admin", label: "Admin" },
+];
+
+/** Class codes use no I, L, O, 0 or 1, so a code read off a board cannot be mistyped as one of those. */
+const cleanClassCode = (v: string) => v.toUpperCase().replace(/[^ABCDEFGHJKMNPQRSTUVWXYZ2-9]/g, "").slice(0, 6);
+
+const inputStyle = { background: "#0f1a2a", borderColor: "#1e2e48", fontFamily: MONO } as const;
 
 export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const api = useElectron();
+  const [mode, setMode] = useState<Mode>("student");
   const [phase, setPhase] = useState<Phase>("idle");
   const [error, setError] = useState<string | null>(null);
+  const [options, setOptions] = useState({ google: false, adminSignIn: true, reachable: true });
+
+  const [classCode, setClassCode] = useState("");
+  const [identity, setIdentity] = useState("");
+  const [name, setName] = useState("");
+  const [facultyCode, setFacultyCode] = useState("");
+  const [adminEmail, setAdminEmail] = useState("");
+  const [passphrase, setPassphrase] = useState("");
+
   const [code, setCode] = useState("");
-  const [showCode, setShowCode] = useState(false);
+  const [showVisitor, setShowVisitor] = useState(false);
 
   // Why the person arrived here without asking to (idle sign-out, expired session).
   const endedReason = (location.state as { reason?: string } | null)?.reason;
   const notice = describeSessionEnd(endedReason);
 
   useEffect(() => {
+    let alive = true;
+    api.auth
+      .config()
+      .then((c) => alive && setOptions({ google: c.google, adminSignIn: c.adminSignIn, reachable: c.reachable }))
+      .catch(() => undefined);
     // Leaving the page while a sign-in window is open would leave the listener waiting.
     return () => {
+      alive = false;
       void api.auth.cancel();
     };
   }, [api]);
 
-  const finish = async (result: Awaited<ReturnType<typeof api.auth.googleLogin>>) => {
+  const finish = async (result: ElectronLoginResult) => {
+    setPassphrase("");
     if (!result.ok) {
       setError(describeSignInError(result.error, result.detail));
       setPhase("idle");
@@ -48,12 +77,35 @@ export function LoginPage() {
     const user = result.user;
     if (user.role === "student") {
       try {
-        await checkInForStation(api, user.email);
+        await checkInForStation(api, user.email, result.classId);
       } catch {
         /* Attendance sync is best-effort when the cloud is unavailable; it is retried in the background. */
       }
     }
     navigate(ROLE_HOME[user.role], { replace: true });
+  };
+
+  const run = async (attempt: () => Promise<ElectronLoginResult>) => {
+    setError(null);
+    setPhase("finishing");
+    await finish(await attempt());
+  };
+
+  const submitStudent = (e: React.FormEvent) => {
+    e.preventDefault();
+    void run(() => api.auth.classLogin({ code: classCode, identity: identity.trim(), name: name.trim() }));
+  };
+  const submitFaculty = (e: React.FormEvent) => {
+    e.preventDefault();
+    void run(() => api.auth.classLogin({ code: facultyCode }));
+  };
+  const submitAdmin = (e: React.FormEvent) => {
+    e.preventDefault();
+    void run(() => api.auth.adminLogin({ email: adminEmail.trim(), passphrase }));
+  };
+  const submitVisitor = (e: React.FormEvent) => {
+    e.preventDefault();
+    void run(() => api.auth.codeLogin(code));
   };
 
   const signInWithGoogle = async () => {
@@ -62,18 +114,25 @@ export function LoginPage() {
     await finish(await api.auth.googleLogin());
   };
 
-  const cancel = () => {
-    void api.auth.cancel();
-  };
-
-  const signInWithCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setPhase("finishing");
-    await finish(await api.auth.codeLogin(code));
-  };
-
   const busy = phase !== "idle";
+  const wantsName = identity.includes("@");
+
+  const Label = ({ children }: { children: React.ReactNode }) => (
+    <label className="block text-[#4a6fa5] tracking-widest uppercase" style={{ fontSize: "9px", fontFamily: MONO }}>
+      {children}
+    </label>
+  );
+  const Submit = ({ disabled, children }: { disabled?: boolean; children: React.ReactNode }) => (
+    <button
+      type="submit"
+      disabled={busy || disabled}
+      className="w-full flex items-center justify-center gap-3 py-3 rounded-sm tracking-widest uppercase transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-40"
+      style={{ background: "#c5d5ea", color: "#0d1320", fontSize: "11px", fontFamily: MONO }}
+    >
+      {phase === "finishing" ? "Signing in…" : children}
+      <LogIn size={14} />
+    </button>
+  );
 
   return (
     <div
@@ -111,8 +170,8 @@ export function LoginPage() {
               Robotic Unified Network Agent.
             </p>
             <p className="text-[#2a3a55] max-w-sm mt-6" style={{ fontSize: "11px", fontFamily: MONO }}>
-              Sign in with your PCU Google account. Students, faculty and staff all use the same button; Runa
-              knows your role from your account.
+              Students: enter the class code your instructor shows in the lab, then your student number. Signing in
+              records your attendance for the class.
             </p>
           </div>
 
@@ -135,7 +194,32 @@ export function LoginPage() {
               </div>
             </div>
 
-            <div className="px-7 pt-5 pb-7 space-y-4">
+            <div className="px-7 pt-4 pb-7 space-y-4">
+              <div className="flex rounded-sm border border-[#1e2e48] overflow-hidden" role="tablist">
+                {MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === m.id}
+                    disabled={busy}
+                    onClick={() => {
+                      setMode(m.id);
+                      setError(null);
+                    }}
+                    className="flex-1 py-2 tracking-widest uppercase transition-colors disabled:opacity-50"
+                    style={{
+                      fontSize: "10px",
+                      fontFamily: MONO,
+                      background: mode === m.id ? "#1c2c48" : "#0f1a2a",
+                      color: mode === m.id ? "#7eb5f5" : "#4a6080",
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+
               {notice && !error && (
                 <div
                   className="flex items-start gap-2 rounded-sm border px-3 py-2 text-[#e8a83a]"
@@ -146,7 +230,120 @@ export function LoginPage() {
                 </div>
               )}
 
-              {phase === "waiting" ? (
+              {!options.reachable && (
+                <div
+                  className="flex items-start gap-2 rounded-sm border px-3 py-2 text-[#e8a83a]"
+                  style={{ fontSize: "11px", fontFamily: MONO, borderColor: "#e8a83a55", background: "#e8a83a12" }}
+                >
+                  <AlertTriangle size={13} className="shrink-0 mt-0.5" />
+                  <span>Cannot reach the Runa server. Check the network; sign-in needs it.</span>
+                </div>
+              )}
+
+              {mode === "student" && (
+                <form onSubmit={submitStudent} className="space-y-3">
+                  <div className="space-y-1">
+                    <Label>Class code</Label>
+                    <input
+                      autoFocus
+                      value={classCode}
+                      onChange={(e) => setClassCode(cleanClassCode(e.target.value))}
+                      placeholder="ABC234"
+                      maxLength={6}
+                      autoComplete="off"
+                      className="w-full rounded-sm px-4 py-3 text-[#c5d5ea] placeholder-[#2e4060] border outline-none tracking-[0.4em] text-center"
+                      style={{ ...inputStyle, fontSize: "16px" }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Student number or @pcu.edu.ph email</Label>
+                    <input
+                      value={identity}
+                      onChange={(e) => setIdentity(e.target.value)}
+                      placeholder="2021-00123"
+                      autoComplete="off"
+                      className="w-full rounded-sm px-3 py-2.5 text-[#c5d5ea] placeholder-[#2e4060] border outline-none"
+                      style={{ ...inputStyle, fontSize: "13px" }}
+                    />
+                  </div>
+                  {wantsName && (
+                    <div className="space-y-1">
+                      <Label>Your name (if you are not on the class list)</Label>
+                      <input
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        autoComplete="off"
+                        className="w-full rounded-sm px-3 py-2.5 text-[#c5d5ea] border outline-none"
+                        style={{ ...inputStyle, fontSize: "13px" }}
+                      />
+                    </div>
+                  )}
+                  <Submit disabled={classCode.length !== 6 || !identity.trim()}>Sign in to class</Submit>
+                  <p className="text-[#4a6080]" style={{ fontSize: "9px", fontFamily: MONO }}>
+                    Codes use no letters I, L, O and no numbers 0 or 1. The code works only in this lab, while the class is
+                    in session.
+                  </p>
+                </form>
+              )}
+
+              {mode === "faculty" && (
+                <form onSubmit={submitFaculty} className="space-y-3">
+                  <div className="space-y-1">
+                    <Label>Faculty code for your class</Label>
+                    <input
+                      autoFocus
+                      value={facultyCode}
+                      onChange={(e) => setFacultyCode(cleanClassCode(e.target.value))}
+                      placeholder="XYZ789"
+                      maxLength={6}
+                      autoComplete="off"
+                      className="w-full rounded-sm px-4 py-3 text-[#c5d5ea] placeholder-[#2e4060] border outline-none tracking-[0.4em] text-center"
+                      style={{ ...inputStyle, fontSize: "16px" }}
+                    />
+                  </div>
+                  <Submit disabled={facultyCode.length !== 6}>Sign in as faculty</Submit>
+                  <p className="text-[#4a6080]" style={{ fontSize: "9px", fontFamily: MONO }}>
+                    This is not the code you show students. IT gives you the faculty code for each of your classes.
+                  </p>
+                </form>
+              )}
+
+              {mode === "admin" && (
+                <form onSubmit={submitAdmin} className="space-y-3">
+                  <div className="space-y-1">
+                    <Label>Administrator email</Label>
+                    <input
+                      autoFocus
+                      type="email"
+                      value={adminEmail}
+                      onChange={(e) => setAdminEmail(e.target.value)}
+                      placeholder="name@pcu.edu.ph"
+                      autoComplete="off"
+                      className="w-full rounded-sm px-3 py-2.5 text-[#c5d5ea] placeholder-[#2e4060] border outline-none"
+                      style={{ ...inputStyle, fontSize: "13px" }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Passphrase</Label>
+                    <input
+                      type="password"
+                      value={passphrase}
+                      onChange={(e) => setPassphrase(e.target.value)}
+                      autoComplete="off"
+                      className="w-full rounded-sm px-3 py-2.5 text-[#c5d5ea] border outline-none"
+                      style={{ ...inputStyle, fontSize: "13px" }}
+                    />
+                  </div>
+                  <Submit disabled={!adminEmail.trim() || !passphrase}>Sign in as administrator</Submit>
+                  {!options.adminSignIn && (
+                    <p className="text-[#e8a83a]" style={{ fontSize: "9px", fontFamily: MONO }}>
+                      Administrator sign-in is not set up on the server yet.
+                    </p>
+                  )}
+                </form>
+              )}
+
+              {phase === "waiting" && (
                 <div className="space-y-3">
                   <div className="flex items-center gap-3 text-[#7eb5f5]" style={{ fontSize: "12px" }}>
                     <Loader2 size={16} className="animate-spin shrink-0" />
@@ -154,24 +351,13 @@ export function LoginPage() {
                   </div>
                   <button
                     type="button"
-                    onClick={cancel}
+                    onClick={() => void api.auth.cancel()}
                     className="w-full py-2.5 rounded-sm border tracking-widest uppercase text-[#8fa6c4] hover:text-[#c5d5ea] transition-colors"
                     style={{ borderColor: "#2a3a55", fontSize: "10px", fontFamily: MONO }}
                   >
                     Cancel
                   </button>
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void signInWithGoogle()}
-                  disabled={busy}
-                  className="w-full flex items-center justify-center gap-3 py-3 rounded-sm tracking-widest uppercase transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
-                  style={{ background: "#c5d5ea", color: "#0d1320", fontSize: "11px", fontFamily: MONO }}
-                >
-                  {phase === "finishing" ? "Signing in…" : "Sign in with Google"}
-                  <LogIn size={14} />
-                </button>
               )}
 
               {error && (
@@ -181,11 +367,23 @@ export function LoginPage() {
                 </div>
               )}
 
-              <div className="pt-1">
-                {!showCode ? (
+              <div className="pt-1 space-y-2">
+                {options.google && phase !== "waiting" && (
                   <button
                     type="button"
-                    onClick={() => setShowCode(true)}
+                    onClick={() => void signInWithGoogle()}
+                    disabled={busy}
+                    className="w-full flex items-center justify-center gap-2 py-2.5 rounded-sm border border-[#2a3a55] text-[#8fa6c4] hover:border-[#4a6fa5] hover:text-[#7eb5f5] transition-all disabled:opacity-50"
+                    style={{ background: "#0f1a2a", fontSize: "10px", fontFamily: MONO }}
+                  >
+                    <LogIn size={13} />
+                    Sign in with Google instead
+                  </button>
+                )}
+                {!showVisitor ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowVisitor(true)}
                     disabled={busy}
                     className="w-full flex items-center justify-center gap-2 py-2.5 rounded-sm border border-[#2a3a55] text-[#4a6080] hover:border-[#4a6fa5] hover:text-[#7eb5f5] transition-all disabled:opacity-50"
                     style={{ background: "#0f1a2a", fontSize: "10px", fontFamily: MONO }}
@@ -194,10 +392,8 @@ export function LoginPage() {
                     I'm a visitor with an access code
                   </button>
                 ) : (
-                  <form onSubmit={signInWithCode} className="space-y-2">
-                    <label className="block text-[#4a6fa5] tracking-widest uppercase" style={{ fontSize: "9px", fontFamily: MONO }}>
-                      Visitor access code
-                    </label>
+                  <form onSubmit={submitVisitor} className="space-y-2">
+                    <Label>Visitor access code</Label>
                     <input
                       autoFocus
                       value={code}
@@ -206,7 +402,7 @@ export function LoginPage() {
                       inputMode="text"
                       maxLength={6}
                       className="w-full rounded-sm px-4 py-3 text-[#c5d5ea] placeholder-[#2e4060] border outline-none tracking-[0.4em] text-center"
-                      style={{ background: "#0f1a2a", borderColor: "#1e2e48", fontSize: "16px", fontFamily: MONO }}
+                      style={{ ...inputStyle, fontSize: "16px" }}
                     />
                     <button
                       type="submit"
@@ -219,10 +415,6 @@ export function LoginPage() {
                   </form>
                 )}
               </div>
-
-              <p className="text-center text-[#4a6080]" style={{ fontSize: "9px", fontFamily: MONO }}>
-                A private browser window opens for Google sign-in, so nobody else's account is reused on this PC.
-              </p>
             </div>
           </div>
         </div>

@@ -21,6 +21,8 @@ const SUITES = [
   ["google sign-in", ...node("electron/googleSignIn.test.mjs")],
   ["session policy", ...node("electron/sessionPolicy.test.mjs")],
   ["cloud auth contract", ...node("electron/cloudAuth.test.mjs")],
+  ["packaged config", ...node("electron/packagedConfig.test.mjs")],
+  ["secrets on the PC", ...node("electron/secretsOnPc.test.mjs")],
   ["login messages", ...node("src/app/auth/loginMessages.test.mjs")],
   ["privacy notice", ...node("src/app/constants/privacyNotice.test.mjs")],
   ["attendance status", ...node("src/app/attendance/attendanceStatus.test.mjs")],

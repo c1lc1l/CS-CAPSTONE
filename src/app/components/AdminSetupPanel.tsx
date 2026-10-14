@@ -55,8 +55,8 @@ export function AdminSetupPanel({ health }: { health: SetupHealth }) {
         <div className={`${ADMIN_PANEL_CLASS} p-4 space-y-1`} style={{ ...ADMIN_PANEL_STYLE, borderColor: "#e05c6a66" }}>
           <p className="text-[#e05c6a]" style={{ fontFamily: MONO, fontSize: "11px" }}>The check could not run: {error}</p>
           <p className="text-[#8fa6c4]" style={{ fontFamily: MONO, fontSize: "10px" }}>
-            Usual causes: <code>RUNA_API_KEY</code> missing from the <code>.env</code> beside the app, a key that does not match the
-            Lambda's, or the policy Lambda not redeployed yet.
+            Usual causes: this build has a <code>RUNA_API_KEY</code> (from <code>runa.config.json</code>) that does not match the
+            Lambda's, or the policy Lambda has not been redeployed yet.
           </p>
         </div>
       )}

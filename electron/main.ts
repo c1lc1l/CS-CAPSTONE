@@ -46,6 +46,7 @@ import {
 } from "./auth/sessionPolicy";
 import { parseMachineGuid, MACHINE_GUID_KEY } from "./enforcement/machineId";
 import { buildCloudHeaders, isSessionRejected } from "./cloudAuth";
+import { applyPackagedConfig, parsePackagedConfig } from "./packagedConfig";
 import { SIDECAR_TOKEN, sidecarHeaders } from "./sidecarAuth";
 import { buildSessionRecord } from "../src/app/agentic/sessionFeatures";
 import {
@@ -91,6 +92,26 @@ function loadRootEnvFile(): void {
 }
 
 loadRootEnvFile();
+
+/**
+ * Settings built into the app (runa.config.json, packed at build time), so a PC needs no .env.
+ * A real environment variable or a .env file beside the exe still wins.
+ */
+function loadPackagedConfig(): void {
+  const candidates = [path.join(app.getAppPath(), "runa.config.json"), path.join(process.resourcesPath, "runa.config.json")];
+  const file = candidates.find((p) => fsSync.existsSync(p));
+  if (!file) return;
+  try {
+    const { values, problems } = parsePackagedConfig(fsSync.readFileSync(file, "utf8"));
+    if (problems.length > 0) console.warn("[main] runa.config.json has problems:", problems.join(" "));
+    const applied = applyPackagedConfig(process.env, values);
+    if (applied.length > 0) console.log(`[main] Using built-in settings for: ${applied.join(", ")}`);
+  } catch (e) {
+    console.warn("[main] Failed reading runa.config.json:", e);
+  }
+}
+
+loadPackagedConfig();
 
 // ─────────────────────────────────────────────
 //  Types (mirror src/app/agentic/types.ts — main stays self-contained)
@@ -298,6 +319,9 @@ interface ClassRow {
   endTime: string;
   lateGraceMin: number;
   term: string;
+  /** Present only for an administrator or the class's professor; never kept on the PC. */
+  joinCode?: string;
+  facultyCode?: string;
 }
 
 interface RosterRow {
@@ -1700,6 +1724,37 @@ interface CloudSession {
   token?: string;
   expiresAt?: number;
   user?: { email: string; role: Role; displayName: string };
+  /** Set when the person signed in with a class code. */
+  classId?: number;
+  className?: string;
+  onRoster?: boolean;
+}
+
+/** What sign-in methods the cloud offers, fetched from the server so a PC needs no setup of its own. */
+interface AuthConfig {
+  classCode: boolean;
+  adminSignIn: boolean;
+  google: boolean;
+  googleClientId: string;
+  googleClientSecret: string;
+  domain: string;
+}
+let authConfigCache: { at: number; value: AuthConfig } | null = null;
+const AUTH_CONFIG_TTL_MS = 5 * 60_000;
+
+async function getAuthConfig(force = false): Promise<AuthConfig> {
+  if (!force && authConfigCache && Date.now() - authConfigCache.at < AUTH_CONFIG_TTL_MS) return authConfigCache.value;
+  const res = await cloudCall<Partial<AuthConfig> & { ok?: boolean }>(CLOUD_ENDPOINTS.policy, { op: "auth_config" });
+  const value: AuthConfig = {
+    classCode: res.classCode === true,
+    adminSignIn: res.adminSignIn === true,
+    google: res.google === true,
+    googleClientId: String(res.googleClientId ?? ""),
+    googleClientSecret: String(res.googleClientSecret ?? ""),
+    domain: String(res.domain ?? "pcu.edu.ph"),
+  };
+  authConfigCache = { at: Date.now(), value };
+  return value;
 }
 
 let pendingSignIn: PendingSignIn | null = null;
@@ -1723,6 +1778,20 @@ function openSignInBrowser(url: string): void {
   void shell.openExternal(url);
 }
 
+/**
+ * A sign-in call that threw. If the server answered with an error code (for example "unauthorized"
+ * when the build's key is wrong) the person gets the matching message; otherwise it is a network problem.
+ */
+function signInFailure(tag: string, e: unknown) {
+  const msg = e instanceof Error ? e.message : String(e);
+  if (/^[a-z_]{3,40}$/.test(msg)) {
+    recordFailedSignIn(`${tag}:${msg}`);
+    return { ok: false as const, error: msg };
+  }
+  recordFailedSignIn(`${tag}:cloud_error`);
+  return { ok: false as const, error: "cloud_unreachable" as const, detail: msg };
+}
+
 function recordFailedSignIn(reason: string): void {
   logEvent({
     eventType: "login_failed",
@@ -1740,7 +1809,9 @@ function stationReadyForStudents(): boolean {
   return store.get("stationManaged") === true || process.env.RUNA_ALLOW_UNASSIGNED === "1";
 }
 
-async function completeSignIn(res: CloudSession, method: "google" | "visitor_code") {
+type SignInMethod = "google" | "visitor_code" | "class_code" | "faculty_code" | "admin_passphrase";
+
+async function completeSignIn(res: CloudSession, method: SignInMethod) {
   if (!res.ok || !res.token || !res.user || typeof res.expiresAt !== "number") {
     recordFailedSignIn(`${method}:${res.error ?? "refused"}`);
     return { ok: false as const, error: (res.error ?? "refused") as string };
@@ -1761,12 +1832,12 @@ async function completeSignIn(res: CloudSession, method: "google" | "visitor_cod
   applyGate();
   logEvent({
     eventType: method === "visitor_code" ? "guest_access_login" : "login",
-    detail: JSON.stringify({ email: user.email, role: user.role, method }),
+    detail: JSON.stringify({ email: user.email, role: user.role, method, classId: res.classId ?? null }),
     actorUserId: user.email,
     actorRole: user.role,
     riskTier: "low",
   });
-  return { ok: true as const, user };
+  return { ok: true as const, user, ...(typeof res.classId === "number" ? { classId: res.classId } : {}) };
 }
 
 type SessionEndReason = "signed_out" | "expired" | "idle" | "rejected";
@@ -1902,12 +1973,12 @@ function registerIpcHandlers(): void {
   // claim a role. The cloud verifies the Google ID token and tells us who the person is.
   ipcMain.handle("auth:google-login", async () => {
     if (pendingSignIn) return { ok: false as const, error: "in_progress" as const };
-    const clientId = (process.env.GOOGLE_CLIENT_ID ?? "").trim();
-    const clientSecret = (process.env.GOOGLE_CLIENT_SECRET ?? "").trim();
-    const domain = (process.env.RUNA_ALLOWED_DOMAIN ?? "pcu.edu.ph").trim().toLowerCase();
     try {
+      // The Google client comes from the cloud, so the PC holds no Google settings of its own.
+      const cfg = await getAuthConfig();
+      if (!cfg.google) return { ok: false as const, error: "not_configured" as const };
       pendingSignIn = await beginGoogleSignIn({
-        config: { clientId, clientSecret, domain },
+        config: { clientId: cfg.googleClientId, clientSecret: cfg.googleClientSecret, domain: cfg.domain.toLowerCase() },
         openBrowser: (url) => openSignInBrowser(url),
         fetchFn: (url, init) => fetch(url, init),
       });
@@ -1921,8 +1992,7 @@ function registerIpcHandlers(): void {
         if (e.code !== "cancelled") recordFailedSignIn(`google:${e.code}`);
         return { ok: false as const, error: e.code };
       }
-      recordFailedSignIn("google:cloud_error");
-      return { ok: false as const, error: "cloud_unreachable" as const, detail: e instanceof Error ? e.message : String(e) };
+      return signInFailure("google", e);
     } finally {
       pendingSignIn = null;
       mainWindow?.show();
@@ -1945,8 +2015,48 @@ function registerIpcHandlers(): void {
       });
       return await completeSignIn(res, "visitor_code");
     } catch (e) {
-      recordFailedSignIn("code:cloud_error");
-      return { ok: false as const, error: "cloud_unreachable" as const, detail: e instanceof Error ? e.message : String(e) };
+      return signInFailure("code", e);
+    }
+  });
+
+  // Which sign-in methods the server offers. If the server cannot be reached, offer the code forms
+  // anyway: they will say "cannot reach the server" instead of leaving the screen empty.
+  ipcMain.handle("auth:config", async () => {
+    try {
+      const c = await getAuthConfig(true);
+      return { classCode: c.classCode, adminSignIn: c.adminSignIn, google: c.google, reachable: true };
+    } catch {
+      return { classCode: true, adminSignIn: true, google: false, reachable: false };
+    }
+  });
+
+  // A class's student code or faculty code (prototype sign-in). The cloud decides which it is, checks
+  // the lab and the schedule, and tells us who signed in.
+  ipcMain.handle("auth:class-code", async (_e, args: { code: string; identity?: string; name?: string }) => {
+    try {
+      const res = await cloudCall<CloudSession>(CLOUD_ENDPOINTS.policy, {
+        op: "auth_class_code",
+        code: String(args?.code ?? ""),
+        identity: String(args?.identity ?? ""),
+        name: String(args?.name ?? ""),
+        comlabId: getLabStationProfile().comlabId,
+      });
+      return await completeSignIn(res, res.user?.role === "professor" ? "faculty_code" : "class_code");
+    } catch (e) {
+      return signInFailure("class_code", e);
+    }
+  });
+
+  ipcMain.handle("auth:admin-login", async (_e, args: { email: string; passphrase: string }) => {
+    try {
+      const res = await cloudCall<CloudSession>(CLOUD_ENDPOINTS.policy, {
+        op: "auth_admin",
+        email: String(args?.email ?? ""),
+        passphrase: String(args?.passphrase ?? ""),
+      });
+      return await completeSignIn(res, "admin_passphrase");
+    } catch (e) {
+      return signInFailure("admin", e);
     }
   });
 
@@ -2168,7 +2278,9 @@ function registerIpcHandlers(): void {
         const others = (store.get("classesCache") as ClassRow[]).filter(
           (c) => comlabId !== undefined && c.comlabId !== comlabId,
         );
-        store.set("classesCache", [...others, ...rows]);
+        // The cache outlives the session on a shared PC, so the sign-in codes are never written to it.
+        const withoutCodes = rows.map((r) => ({ ...r, joinCode: "", facultyCode: "" }));
+        store.set("classesCache", [...others, ...withoutCodes]);
       }
       return rows;
     } catch (e) {
@@ -2178,6 +2290,16 @@ function registerIpcHandlers(): void {
           (!professorEmail || c.professorEmail === professorEmail) && (!comlabId || c.comlabId === comlabId),
       );
     }
+  });
+
+  ipcMain.handle("classes:rotate-code", async (_e, args: { classId: number; which: "join" | "faculty" }) => {
+    requireRole("admin", "professor");
+    const r = await cloudOp<{ ok?: boolean; code?: string }>(CLOUD_ENDPOINTS.audit, {
+      op: "class_code_rotate",
+      classId: args?.classId,
+      which: args?.which === "faculty" ? "faculty" : "join",
+    });
+    return String(r.code ?? "");
   });
 
   ipcMain.handle("classes:upsert", async (_e, cls: Partial<ClassRow> & { id?: number }) => {

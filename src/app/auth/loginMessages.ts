@@ -13,7 +13,7 @@ const MESSAGES: Record<string, string> = {
   no_code: "Google did not complete the sign-in. Try again.",
   token_exchange_failed: "Could not finish signing in with Google. Check the network and try again.",
   no_id_token: "Google did not return a sign-in. Try again.",
-  not_configured: "Google sign-in is not set up on this PC. Tell lab staff (GOOGLE_CLIENT_ID is missing).",
+  not_configured: "Google sign-in is not turned on for this server.",
   browser_failed: "Could not open a browser window for sign-in.",
   cloud_unreachable: "Cannot reach the Runa server. Check the network and try again.",
   unassigned_pc: "This PC has not been assigned to a lab yet. Ask lab staff to assign it before you sign in.",
@@ -35,7 +35,13 @@ const MESSAGES: Record<string, string> = {
   code_used_up: "That code has already been used the maximum number of times.",
   code_busy: "That code is being used right now. Try again in a moment.",
   wrong_lab: "That code is for a different lab.",
-  unauthorized: "Sign-in was refused. Check that this PC's .env has the right RUNA_API_KEY.",
+  unauthorized: "Sign-in was refused. This copy of Runa does not have the right server key. Tell lab staff.",
+  too_many_attempts: "Too many wrong attempts. Wait about ten minutes, then try again.",
+  class_not_in_session: "That class is not in session on this PC right now. Check the lab and the class time, or ask your instructor.",
+  not_on_roster: "That student number is not on this class's list. Try your @pcu.edu.ph email instead, or ask your instructor.",
+  identity_required: "Enter your student number or @pcu.edu.ph email.",
+  invalid_credentials: "That email and passphrase did not match an administrator.",
+  admin_not_configured: "Administrator sign-in is not set up on the server yet.",
 };
 
 /** Codes that are not worth telling the person about (they asked for it). */

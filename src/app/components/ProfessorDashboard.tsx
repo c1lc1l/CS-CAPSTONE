@@ -12,6 +12,7 @@ import { scheduleOf, useClassAttendance } from "../hooks/useClassAttendance";
 import { useLivePresence } from "../hooks/useLivePresence";
 import { ClassAttendanceCard, ClassAttendanceSummary } from "./attendance/ClassAttendanceCard";
 import { ClassCalendar } from "./attendance/ClassCalendar";
+import { ClassCodes } from "./attendance/ClassCodes";
 import { ClassEditor } from "./attendance/ClassEditor";
 import { ClassRecords } from "./attendance/ClassRecords";
 import { ExamModeControl } from "./attendance/ExamModeControl";
@@ -239,7 +240,14 @@ export function ProfessorDashboard() {
                     <SectionTitle title="Live class" subtitle={selected ? `${selected.courseCode} ${selected.section} · ${getComlab(selected.comlabId).label} · ${describeSchedule(selected)}` : undefined} />
                     {classPicker}
                   </div>
-                  {selected ? <LiveClass cls={selected} userId={userId} /> : noClass}
+                  {selected ? (
+                    <>
+                      <ClassCodes cls={selected} big />
+                      <LiveClass cls={selected} userId={userId} />
+                    </>
+                  ) : (
+                    noClass
+                  )}
                 </div>
               )}
               {tab === "records" && (
@@ -291,6 +299,7 @@ export function ProfessorDashboard() {
                     />
                   )}
                   {classes.length === 0 && !editing && noClass}
+                  {selected && !editing && <ClassCodes key={`codes-${selected.id}`} cls={selected} />}
                   {selected && !editing && <ClassCalendar key={selected.id} cls={selected} onChanged={() => void loadClasses()} />}
                   <div className="space-y-2">
                     {classes.map((c) => (

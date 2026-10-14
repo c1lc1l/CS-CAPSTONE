@@ -122,11 +122,13 @@ All renderer ↔ main communication goes through `window.electronAPI`.
 await window.electronAPI.session.get()          // → ElectronSession | null
 await window.electronAPI.session.clear()        // → boolean
 
-// Authentication (the main process opens a private browser window for Google, verifies the
-// result with the cloud, and starts the session itself; the renderer never sees a token)
-await window.electronAPI.auth.googleLogin()     // → { ok: true, user } | { ok: false, error }
+// Authentication (the main process asks the cloud and starts the session itself; the renderer
+// never sees a token and cannot claim a role)
+await window.electronAPI.auth.classLogin({ code, identity })   // student code + student number/email, or a faculty code
+await window.electronAPI.auth.adminLogin({ email, passphrase }) // administrator
 await window.electronAPI.auth.codeLogin(code)   // visitor code (6 hex digits, issued by staff for one lab)
-await window.electronAPI.auth.cancel()          // abandon a sign-in in progress
+await window.electronAPI.auth.googleLogin()     // only when the server has Google turned on
+await window.electronAPI.auth.config()          // which of the above the server offers
 
 // Settings
 await window.electronAPI.settings.get()         // → ElectronSettings
@@ -204,16 +206,16 @@ Runa keeps shared state (audit log, approvals, blocklist, attendance, classes, r
 Supabase, reached only through the Lambdas in `aws/lambda/`. The desktop never holds the service key.
 
 1. Run **`aws/supabase/ALL_MIGRATIONS.sql`** once in the Supabase SQL editor (migrations 001-010, safe to re-run).
-2. Create a Google OAuth client (type "Desktop app"). Deploy the Lambdas with `RUNA_API_KEY`, `RUNA_TOKEN_SECRET`, `GOOGLE_CLIENT_ID` and `RUNA_BOOTSTRAP_ADMINS`; put `RUNA_API_KEY`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the `.env` beside the app (`.env.example` lists everything).
+2. Deploy the Lambdas with `RUNA_API_KEY`, `RUNA_TOKEN_SECRET`, `RUNA_ADMIN_PASSPHRASE` and `RUNA_BOOTSTRAP_ADMINS` (the secrets live there). Copy `runa.config.example.json` to `runa.config.json` and put the same `RUNA_API_KEY` (and the AI URL) in it: `npm run build:win` builds it into the exe, so lab PCs need no `.env` (`.env.example` lists everything).
 3. Open the admin dashboard **SETUP** tab to confirm nothing is missing.
 
 ## Who can do what
 
-Everyone signs in with their **@pcu.edu.ph Google account**. A student is any account on that domain; professors and administrators are set by an administrator in the **ACCESS** tab (`RUNA_BOOTSTRAP_ADMINS` names the first administrators). The cloud verifies the Google sign-in and issues a signed session token; every role decision is made from that token, never from what a PC says about itself.
+Sign-in is by **class code** while Google sign-in is not available. Each class has a *student code* (shown to the class) and a *faculty code* (for the professor only); administrators sign in with their email and a passphrase held on the server. The cloud checks the code, the lab and the schedule, and issues a signed session token; every role decision is made from that token, never from what a PC says about itself. A student's identity (student number or email) is self-asserted; Google sign-in is built in and turns on from the server if the university approves it. Details and limits: [docs/DEPLOYMENT_CHECKLIST.md](docs/DEPLOYMENT_CHECKLIST.md).
 
-- **Student**: sees their own dashboard and audit trail; attendance is recorded against the PC's lab and the class in session. Signed out after 30 idle minutes.
+- **Student**: sees their own dashboard and audit trail; attendance is recorded against the PC's lab and the class whose code they used. Signed out after 30 idle minutes, and shortly after the class ends.
 - **Professor**: their own classes (roster CSV import, live attendance, corrections with a reason, holidays and make-ups, records export), exam mode for the lab where they are teaching now, visitor codes, and "Ask IT to review". They see a risk band per rostered student, not raw activity, and cannot lock or sign out machines.
-- **Administrator**: monitoring, stations (PC designation and per-PC settings), policy adoption, approvals, audit trail, classes, accounts, visitor codes, privacy requests (export / erase / retention).
+- **Administrator**: monitoring, stations (PC designation and per-PC settings), policy adoption, approvals, audit trail, classes and their codes, accounts, visitor codes, privacy requests (export / erase / retention).
 
 Sign-in also asks each person to accept a versioned data-privacy notice once; the answer is stored in the cloud against their account, so it follows them to any PC.
 

@@ -34,6 +34,9 @@ const browserStubs: ElectronAPI = {
     googleLogin: async () => ({ ok: false as const, error: "not_in_desktop_app" }),
     cancel: async () => true,
     codeLogin: async () => ({ ok: false as const, error: "not_in_desktop_app" }),
+    config: async () => ({ classCode: true, adminSignIn: true, google: false, reachable: false }),
+    classLogin: async () => ({ ok: false as const, error: "not_in_desktop_app" }),
+    adminLogin: async () => ({ ok: false as const, error: "not_in_desktop_app" }),
   },
   consent: {
     get: async () => ({ accepted: true, acceptedAt: Date.now() }),
@@ -169,6 +172,7 @@ const browserStubs: ElectronAPI = {
   classes: {
     list: async (): Promise<ElectronClassRow[]> => [],
     upsert: async (cls) => ({ ...(cls as ElectronClassRow), id: cls.id ?? 1 }),
+    rotateCode: async () => "",
     addException: async () => null,
     removeException: async () => true,
   },

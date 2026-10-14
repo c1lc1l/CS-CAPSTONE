@@ -289,7 +289,8 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(status, 403)
 
     def test_professor_class_upsert_is_forced_to_their_own_email(self):
-        rec = Recorder(lambda m, u, p: [{"id": 9, "professor_email": "p@pcu.edu.ph"}])
+        # The code-uniqueness lookup finds nothing; every other call returns the saved class.
+        rec = Recorder(lambda m, u, p: [] if (m == "GET" and "join_code" in u) else [{"id": 9, "professor_email": "p@pcu.edu.ph"}])
         status, _ = call(
             self.mod, rec,
             {"op": "class_upsert", "class": {
@@ -914,7 +915,7 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(by[(6, "audit_log")]["ok"])
         self.assertIn("column", by[(6, "audit_log")]["detail"])
         self.assertTrue(by[(1, "audit_log")]["ok"])
-        self.assertIsNone(by[(10, "(row level security)")]["ok"])
+        self.assertIsNone(by[(11, "(row level security)")]["ok"])
 
     def test_only_admins_can_run_the_schema_check(self):
         for role in ("student", "professor", "system"):
@@ -1415,6 +1416,378 @@ class ApprovalTests(unittest.TestCase):
         writes = self.report(self.approved(), [{"userId": "s@pcu.edu.ph", "workstation": "P" * 200, "at": 1, "ok": True, "message": "m" * 5000}])
         e = writes[0][2]["decision"]["dispatch"]["executions"][0]
         self.assertEqual((len(e["workstation"]), len(e["message"])), (60, 300))
+
+
+class ClassCodeSignInTests(unittest.TestCase):
+    """Prototype sign-in with a class's student code or faculty code, and the administrator passphrase."""
+
+    STUDENT_CODE = "KNQ234"
+    FACULTY_CODE = "FAC567"
+
+    def setUp(self):
+        self.mod = load(
+            "runa_policy_handler",
+            RUNA_BOOTSTRAP_ADMINS="boss@pcu.edu.ph",
+            RUNA_ADMIN_PASSPHRASE="correct horse battery staple",
+        )
+        # Monday 10:00 in the lab: a class that meets Mondays 09:00-12:00 is in session, 120 minutes left.
+        self.now = datetime(2026, 10, 12, 10, 0)
+        self.mod._local_now = lambda: self.now
+
+    def cls(self, **over):
+        row = {
+            "id": 7, "course_code": "CS401", "section": "A", "professor_email": "prof@pcu.edu.ph", "professor_name": "Prof. Reyes",
+            "comlab_id": "08", "days": [1], "start_time": "09:00:00", "end_time": "12:00:00", "term_start": None, "term_end": None,
+            "join_code": self.STUDENT_CODE, "faculty_code": self.FACULTY_CODE,
+        }
+        row.update(over)
+        return row
+
+    def sign_in(self, body, cls=None, roster=None, accounts=None, failures=0, exceptions=None, ip="1.2.3.4"):
+        cls = cls or self.cls()
+
+        def responder(method, url, payload):
+            if method == "GET" and "/auth_failures?" in url:
+                return [{"id": i} for i in range(failures)]
+            if method == "GET" and "/classes?" in url:
+                code = body.get("code", "")
+                return [cls] if code in (cls["join_code"], cls["faculty_code"]) else []
+            if method == "GET" and "/class_roster?" in url:
+                return roster or []
+            if method == "GET" and "/class_exceptions?" in url:
+                return exceptions or []
+            if method == "GET" and "/accounts?" in url:
+                return accounts or []
+            return None
+
+        rec = Recorder(responder)
+        self.mod._http_json = rec
+        ev = event({"op": "auth_class_code", **body}, role="system", user="")
+        ev["requestContext"]["http"]["sourceIp"] = ip
+        res = self.mod.lambda_handler(ev, None)
+        return res["statusCode"], json.loads(res["body"]), rec
+
+    def claims(self, token):
+        import base64
+
+        return json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "=="))
+
+    def failures_recorded(self, rec):
+        return [c for c in rec.writes() if "/auth_failures" in c[1]]
+
+    ROSTER = [
+        {"student_email": "ana@pcu.edu.ph", "student_no": "2021-0001", "full_name": "Ana Cruz"},
+        {"student_email": "ben@pcu.edu.ph", "student_no": "2021-0002", "full_name": "Ben Lim"},
+    ]
+
+    # --- students ---
+
+    def test_a_rostered_student_signs_in_by_email_and_the_session_ends_with_the_class(self):
+        status, body, _ = self.sign_in({"code": self.STUDENT_CODE, "identity": "Ana@PCU.edu.ph", "comlabId": "08"}, roster=self.ROSTER)
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"], body)
+        self.assertEqual(body["user"], {"email": "ana@pcu.edu.ph", "role": "student", "displayName": "Ana Cruz"})
+        self.assertEqual((body["classId"], body["onRoster"]), (7, True))
+        c = self.claims(body["token"])
+        self.assertEqual(c["exp"] - c["iat"], (120 + 30) * 60, "class has 120 minutes left, plus 30 minutes of grace")
+
+    def test_a_student_number_works_too(self):
+        _, body, _ = self.sign_in({"code": self.STUDENT_CODE, "identity": "2021-0002", "comlabId": "08"}, roster=self.ROSTER)
+        self.assertEqual(body["user"]["email"], "ben@pcu.edu.ph")
+
+    def test_the_session_never_outlives_the_normal_student_limit(self):
+        self.now = datetime(2026, 10, 12, 8, 50)  # early-open window, 190 minutes left
+        _, body, _ = self.sign_in(
+            {"code": self.STUDENT_CODE, "identity": "ana@pcu.edu.ph", "comlabId": "08"}, roster=self.ROSTER,
+            cls=self.cls(end_time="23:00:00"),
+        )
+        c = self.claims(body["token"])
+        self.assertEqual(c["exp"] - c["iat"], 8 * 3600)
+
+    def test_the_code_is_refused_on_a_pc_in_another_lab(self):
+        _, body, rec = self.sign_in({"code": self.STUDENT_CODE, "identity": "ana@pcu.edu.ph", "comlabId": "09"}, roster=self.ROSTER)
+        self.assertEqual(body["error"], "wrong_lab")
+        self.assertNotIn("token", body)
+
+    def test_the_code_is_refused_outside_the_class(self):
+        for when in (datetime(2026, 10, 12, 14, 0), datetime(2026, 10, 12, 8, 30), datetime(2026, 10, 13, 10, 0)):
+            self.now = when
+            _, body, _ = self.sign_in({"code": self.STUDENT_CODE, "identity": "ana@pcu.edu.ph", "comlabId": "08"}, roster=self.ROSTER)
+            self.assertEqual(body["error"], "class_not_in_session", when)
+
+    def test_a_cancelled_meeting_is_not_in_session(self):
+        cancelled = [{"class_id": 7, "exception_date": "2026-10-12", "kind": "cancelled"}]
+        _, body, _ = self.sign_in({"code": self.STUDENT_CODE, "identity": "ana@pcu.edu.ph", "comlabId": "08"}, roster=self.ROSTER, exceptions=cancelled)
+        self.assertEqual(body["error"], "class_not_in_session")
+
+    def test_someone_not_on_the_roster_is_a_walk_in_with_a_school_address(self):
+        _, body, _ = self.sign_in(
+            {"code": self.STUDENT_CODE, "identity": "newbie@pcu.edu.ph", "name": "New Bie", "comlabId": "08"}, roster=self.ROSTER
+        )
+        self.assertTrue(body["ok"], body)
+        self.assertEqual((body["user"]["email"], body["user"]["displayName"], body["onRoster"]), ("newbie@pcu.edu.ph", "New Bie", False))
+
+    def test_a_walk_in_needs_a_school_address_and_an_unknown_number_is_refused(self):
+        _, body, _ = self.sign_in({"code": self.STUDENT_CODE, "identity": "x@gmail.com", "comlabId": "08"}, roster=self.ROSTER)
+        self.assertEqual(body["error"], "wrong_domain")
+        _, body, rec = self.sign_in({"code": self.STUDENT_CODE, "identity": "2099-9999", "comlabId": "08"}, roster=self.ROSTER)
+        self.assertEqual(body["error"], "not_on_roster")
+        self.assertEqual(len(self.failures_recorded(rec)), 2, "counted against the PC's address and the identity")
+
+    def test_an_identity_is_required(self):
+        _, body, _ = self.sign_in({"code": self.STUDENT_CODE, "identity": "", "comlabId": "08"}, roster=self.ROSTER)
+        self.assertEqual(body["error"], "identity_required")
+
+    def test_a_disabled_account_cannot_sign_in(self):
+        _, body, _ = self.sign_in(
+            {"code": self.STUDENT_CODE, "identity": "ana@pcu.edu.ph", "comlabId": "08"}, roster=self.ROSTER,
+            accounts=[{"email": "ana@pcu.edu.ph", "role": "student", "active": False}],
+        )
+        self.assertEqual(body["error"], "account_disabled")
+
+    # --- professors ---
+
+    def test_the_faculty_code_signs_in_the_class_professor_only(self):
+        status, body, _ = self.sign_in({"code": self.FACULTY_CODE, "comlabId": "09"})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["user"], {"email": "prof@pcu.edu.ph", "role": "professor", "displayName": "Prof. Reyes"})
+        c = self.claims(body["token"])
+        self.assertEqual((c["sub"], c["role"]), ("prof@pcu.edu.ph", "professor"))
+
+    def test_the_faculty_code_works_outside_class_hours(self):
+        self.now = datetime(2026, 10, 14, 20, 0)
+        _, body, _ = self.sign_in({"code": self.FACULTY_CODE, "comlabId": "08"})
+        self.assertTrue(body["ok"])
+
+    def test_the_student_code_never_gives_a_professor_session(self):
+        _, body, _ = self.sign_in({"code": self.STUDENT_CODE, "identity": "ana@pcu.edu.ph", "comlabId": "08"}, roster=self.ROSTER)
+        self.assertEqual(body["user"]["role"], "student")
+
+    # --- bad codes and guessing ---
+
+    def test_unknown_or_malformed_codes_are_refused_and_counted(self):
+        for code in ("ZZZZZZ", "abc", "KNQ23O", "KNQ230", "", "KNQ2345"):
+            _, body, rec = self.sign_in({"code": code, "identity": "ana@pcu.edu.ph", "comlabId": "08"}, roster=self.ROSTER)
+            self.assertEqual(body["error"], "invalid_code", code)
+            self.assertEqual(len(self.failures_recorded(rec)), 2, code)
+
+    def test_a_code_matching_two_classes_is_refused_not_guessed(self):
+        mod = self.mod
+        a, b = self.cls(id=1), self.cls(id=2, join_code="ZZZ222", faculty_code=self.STUDENT_CODE)
+
+        def responder(method, url, payload):
+            if method == "GET" and "/auth_failures?" in url:
+                return []
+            if method == "GET" and "/classes?" in url:
+                return [a, b]
+            return None
+
+        mod._http_json = Recorder(responder)
+        res = mod.lambda_handler(event({"op": "auth_class_code", "code": self.STUDENT_CODE, "identity": "x@pcu.edu.ph", "comlabId": "08"}, role="system", user=""), None)
+        self.assertEqual(json.loads(res["body"])["error"], "invalid_code")
+
+    def test_too_many_recent_failures_stop_further_attempts_before_any_lookup(self):
+        for failures, who in ((40, "the PC's address"), (8, "that identity")):
+            _, body, rec = self.sign_in(
+                {"code": self.STUDENT_CODE, "identity": "ana@pcu.edu.ph", "comlabId": "08"}, roster=self.ROSTER, failures=failures
+            )
+            self.assertEqual(body["error"], "too_many_attempts", who)
+            self.assertFalse([c for c in rec.calls if "/classes?" in c[1]], "no class lookup once throttled")
+            self.assertEqual(self.failures_recorded(rec), [])
+
+    def test_below_the_limit_attempts_still_work(self):
+        _, body, _ = self.sign_in({"code": self.STUDENT_CODE, "identity": "ana@pcu.edu.ph", "comlabId": "08"}, roster=self.ROSTER, failures=7)
+        self.assertTrue(body["ok"], body)
+
+    def test_a_signed_in_person_cannot_use_the_sign_in_operations(self):
+        for role in ("student", "professor", "admin"):
+            rec = Recorder()
+            status, _ = call(self.mod, rec, {"op": "auth_class_code", "code": self.FACULTY_CODE}, role=role, user="x@pcu.edu.ph")
+            self.assertEqual(status, 403, role)
+            status, _ = call(self.mod, rec, {"op": "auth_admin", "email": "boss@pcu.edu.ph", "passphrase": "x"}, role=role, user="x@pcu.edu.ph")
+            self.assertEqual(status, 403, role)
+
+    def test_without_the_token_secret_nobody_can_sign_in(self):
+        mod = load("runa_policy_handler", RUNA_TOKEN_SECRET="")
+        mod._http_json = Recorder()
+        res = mod.lambda_handler(event({"op": "auth_class_code", "code": self.FACULTY_CODE}, role="system", user=""), None)
+        self.assertEqual(json.loads(res["body"])["error"], "server_not_configured")
+
+    # --- visitor codes share the throttle ---
+
+    def test_visitor_code_guessing_is_throttled_too(self):
+        def responder(method, url, payload):
+            return [{"id": i} for i in range(40)] if "/auth_failures?" in url else None
+
+        rec = Recorder(responder)
+        self.mod._http_json = rec
+        ev = event({"op": "auth_code", "code": "ABC123", "comlabId": "08"}, role="system", user="")
+        ev["requestContext"]["http"]["sourceIp"] = "1.2.3.4"
+        res = self.mod.lambda_handler(ev, None)
+        self.assertEqual(json.loads(res["body"])["error"], "too_many_attempts")
+
+    # --- administrator ---
+
+    def admin(self, email, passphrase, accounts=None, failures=0, mod=None):
+        mod = mod or self.mod
+
+        def responder(method, url, payload):
+            if method == "GET" and "/auth_failures?" in url:
+                return [{"id": i} for i in range(failures)]
+            if method == "GET" and "/accounts?" in url:
+                return accounts or []
+            return None
+
+        rec = Recorder(responder)
+        mod._http_json = rec
+        ev = event({"op": "auth_admin", "email": email, "passphrase": passphrase}, role="system", user="")
+        ev["requestContext"]["http"]["sourceIp"] = "1.2.3.4"
+        res = mod.lambda_handler(ev, None)
+        return json.loads(res["body"]), rec
+
+    def test_a_listed_administrator_with_the_passphrase_signs_in(self):
+        body, _ = self.admin("Boss@pcu.edu.ph", "correct horse battery staple")
+        self.assertTrue(body["ok"], body)
+        self.assertEqual((body["user"]["email"], body["user"]["role"]), ("boss@pcu.edu.ph", "admin"))
+
+    def test_an_active_admin_account_may_sign_in_too(self):
+        row = [{"email": "it@pcu.edu.ph", "role": "admin", "display_name": "IT Office", "active": True}]
+        body, _ = self.admin("it@pcu.edu.ph", "correct horse battery staple", accounts=row)
+        self.assertEqual((body["user"]["role"], body["user"]["displayName"]), ("admin", "IT Office"))
+        gone = [{"email": "it@pcu.edu.ph", "role": "admin", "active": False}]
+        body, _ = self.admin("it@pcu.edu.ph", "correct horse battery staple", accounts=gone)
+        self.assertEqual(body["error"], "invalid_credentials")
+
+    def test_a_wrong_passphrase_and_a_non_admin_look_the_same_and_are_counted(self):
+        body1, rec1 = self.admin("boss@pcu.edu.ph", "wrong")
+        body2, rec2 = self.admin("student@pcu.edu.ph", "correct horse battery staple")
+        self.assertEqual((body1["error"], body2["error"]), ("invalid_credentials", "invalid_credentials"))
+        self.assertEqual(len(self.failures_recorded(rec1)), 2)
+        self.assertEqual(len(self.failures_recorded(rec2)), 2)
+        self.assertNotIn("token", body1)
+
+    def test_administrator_guessing_is_throttled_by_address(self):
+        body, rec = self.admin("boss@pcu.edu.ph", "correct horse battery staple", failures=5)
+        self.assertEqual(body["error"], "too_many_attempts")
+
+    def test_administrator_sign_in_is_off_until_a_passphrase_is_configured(self):
+        mod = load("runa_policy_handler", RUNA_BOOTSTRAP_ADMINS="boss@pcu.edu.ph")
+        body, _ = self.admin("boss@pcu.edu.ph", "", mod=mod)
+        self.assertEqual(body["error"], "admin_not_configured")
+
+    # --- what the PC is told about sign-in ---
+
+    def test_config_offers_only_what_is_set_up_and_hides_google_values_when_off(self):
+        rec = Recorder()
+        status, body = call(self.mod, rec, {"op": "auth_config"}, role="system", user="")
+        self.assertEqual((status, body["classCode"], body["adminSignIn"], body["google"]), (200, True, True, False))
+        self.assertEqual((body["googleClientId"], body["googleClientSecret"]), ("", ""))
+        self.assertNotIn(SECRET, json.dumps(body))
+        self.assertNotIn("svc", json.dumps(body))
+
+    def test_config_gives_the_desktop_the_google_client_when_it_is_set_up(self):
+        mod = load("runa_policy_handler", GOOGLE_CLIENT_ID="cid.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET="gsec")
+        status, body = call(mod, Recorder(), {"op": "auth_config"}, role="system", user="")
+        self.assertEqual((body["google"], body["googleClientId"], body["googleClientSecret"]), (True, "cid.apps.googleusercontent.com", "gsec"))
+
+
+class ClassCodeStorageTests(unittest.TestCase):
+    """Where the codes are created, who can read them, and how they are replaced (audit Lambda)."""
+
+    def setUp(self):
+        self.mod = load("runa_audit_handler")
+
+    ROW = {
+        "id": 5, "course_code": "CS1", "section": "A", "subject": "", "professor_email": "p@pcu.edu.ph", "professor_name": "P",
+        "comlab_id": "08", "days": [1], "start_time": "09:00:00", "end_time": "10:00:00", "late_grace_min": 15, "term": "",
+        "join_code": "KNQ234", "faculty_code": "FAC567",
+    }
+
+    def listing(self, role, user):
+        rec = Recorder(lambda m, u, p: [self.ROW] if "/classes?" in u else [])
+        status, body = call(self.mod, rec, {"op": "class_list"}, role=role, user=user)
+        self.assertEqual(status, 200)
+        return body["rows"][0]
+
+    def test_only_an_admin_and_the_classs_own_professor_can_read_the_codes(self):
+        for role, user in (("admin", "boss@pcu.edu.ph"), ("professor", "p@pcu.edu.ph")):
+            row = self.listing(role, user)
+            self.assertEqual((row["joinCode"], row["facultyCode"]), ("KNQ234", "FAC567"), role)
+        for role, user in (("student", "ana@pcu.edu.ph"), ("professor", "other@pcu.edu.ph"), ("system", "")):
+            row = self.listing(role, user)
+            self.assertEqual((row["joinCode"], row["facultyCode"]), ("", ""), role)
+
+    def test_a_new_class_gets_two_different_codes_in_the_allowed_alphabet(self):
+        rec = Recorder(lambda m, u, p: [] if (m == "GET" and "join_code" in u) else [{**self.ROW, "join_code": p.get("join_code"), "faculty_code": p.get("faculty_code")}] if p else [])
+        status, body = call(
+            self.mod, rec,
+            {"op": "class_upsert", "class": {"courseCode": "CS1", "professorEmail": "p@pcu.edu.ph", "comlabId": "08", "startTime": "09:00", "endTime": "10:00"}},
+            role="admin", user="boss@pcu.edu.ph",
+        )
+        self.assertEqual(status, 200)
+        written = [c for c in rec.writes() if c[0] == "POST" and "/classes" in c[1]][0][2]
+        for key in ("join_code", "faculty_code"):
+            self.assertRegex(written[key], r"^[ABCDEFGHJKMNPQRSTUVWXYZ2-9]{6}$")
+        self.assertNotEqual(written["join_code"], written["faculty_code"])
+
+    def test_editing_a_class_does_not_change_its_codes(self):
+        rec = Recorder(lambda m, u, p: [self.ROW])
+        call(
+            self.mod, rec,
+            {"op": "class_upsert", "class": {"id": 5, "courseCode": "CS1", "professorEmail": "p@pcu.edu.ph", "comlabId": "08", "startTime": "09:00", "endTime": "10:00"}},
+            role="admin", user="boss@pcu.edu.ph",
+        )
+        written = [c for c in rec.writes() if c[0] == "PATCH" and "/classes" in c[1]][0][2]
+        self.assertNotIn("join_code", written)
+        self.assertNotIn("faculty_code", written)
+
+    def test_rotating_replaces_one_code_and_is_audited(self):
+        def responder(method, url, payload):
+            if method == "GET" and "join_code" in url:
+                return []
+            if method == "PATCH":
+                return [self.ROW]
+            return None
+
+        for which, column in (("join", "join_code"), ("faculty", "faculty_code")):
+            rec = Recorder(responder)
+            status, body = call(self.mod, rec, {"op": "class_code_rotate", "classId": 5, "which": which}, role="admin", user="boss@pcu.edu.ph")
+            self.assertEqual(status, 200)
+            patch = [c for c in rec.writes() if c[0] == "PATCH"][0]
+            self.assertEqual(set(patch[2]) - {"updated_at"}, {column})
+            self.assertEqual(patch[2][column], body["code"])
+            self.assertTrue([c for c in rec.writes() if "/audit_log" in c[1]], "rotation is audited")
+
+    def test_a_professor_can_rotate_only_their_own_class(self):
+        mine = Recorder(lambda m, u, p: [{"professor_email": "p@pcu.edu.ph"}] if (m == "GET" and "select=professor_email" in u) else ([] if m == "GET" else [self.ROW]))
+        status, _ = call(self.mod, mine, {"op": "class_code_rotate", "classId": 5, "which": "join"}, role="professor", user="p@pcu.edu.ph")
+        self.assertEqual(status, 200)
+        theirs = Recorder(lambda m, u, p: [{"professor_email": "someone@pcu.edu.ph"}])
+        status, _ = call(self.mod, theirs, {"op": "class_code_rotate", "classId": 5, "which": "join"}, role="professor", user="p@pcu.edu.ph")
+        self.assertEqual(status, 403)
+        self.assertEqual(theirs.writes(), [])
+
+    def test_students_cannot_rotate_codes(self):
+        status, _ = call(self.mod, Recorder(), {"op": "class_code_rotate", "classId": 5}, role="student", user="a@pcu.edu.ph")
+        self.assertEqual(status, 403)
+
+
+class MultiKeyTests(unittest.TestCase):
+    """The shared key can be rolled: several keys are accepted at once while PCs are being updated."""
+
+    def test_any_listed_key_is_accepted_and_others_are_not(self):
+        for name in ("runa_audit_handler", "runa_policy_handler", "runa_approvals_handler"):
+            mod = load(name, RUNA_API_KEY="old-key, new-key")
+            for key, expected in (("old-key", 200), ("new-key", 200), ("other", 401), ("old-key,new-key", 401), ("", 401)):
+                mod._http_json = Recorder(lambda m, u, p: [])
+                op = {"op": "list_blocked_domains"} if "policy" in name else {"op": "list"}
+                res = mod.lambda_handler(event(op, role="admin", key=key), None)
+                self.assertEqual(res["statusCode"], expected, f"{name} {key!r}")
+
+    def test_blank_entries_do_not_open_the_door(self):
+        mod = load("runa_audit_handler", RUNA_API_KEY=" , ,")
+        res = mod.lambda_handler(event({"op": "list"}, role="admin", key=""), None)
+        self.assertEqual(res["statusCode"], 500, "no usable key means the server is not configured")
 
 
 if __name__ == "__main__":

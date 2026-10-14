@@ -139,8 +139,9 @@ export function AdminAccessPanel() {
       <div>
         <h2 className="text-[#c5d5ea]" style={{ fontSize: "24px", fontFamily: MONO }}>Access &amp; privacy</h2>
         <p className="text-[#4a6080]" style={{ fontFamily: MONO, fontSize: "10px" }}>
-          Everyone signs in with their @pcu.edu.ph Google account. Anyone not listed below is a student. Add professors and
-          administrators here; assigning a professor to a class also creates their account.
+          Students and professors sign in with their class's codes (see CLASSES → Codes). Administrators sign in with their email
+          and the administrator passphrase. This list adds administrators beyond the ones set on the server, and lets you switch
+          a person off: a disabled account cannot sign in. Assigning a professor to a class also creates their account.
         </p>
       </div>
 

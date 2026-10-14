@@ -145,6 +145,9 @@ export interface ElectronClassRow {
   endTime: string;
   lateGraceMin: number;
   term: string;
+  /** Sign-in codes; blank unless you are an administrator or this class's professor. */
+  joinCode: string;
+  facultyCode: string;
   /** YYYY-MM-DD, or empty when the term is open-ended */
   termStart: string;
   termEnd: string;
@@ -215,7 +218,7 @@ export interface ElectronStationRecord {
 
 /** Outcome of signing in. The main process verifies the Google sign-in with the cloud and starts the session itself. The main process verifies credentials and starts the session itself. */
 export type ElectronLoginResult =
-  | { ok: true; user: { email: string; role: ElectronRole; displayName: string } }
+  | { ok: true; user: { email: string; role: ElectronRole; displayName: string }; classId?: number }
   | { ok: false; error: string; detail?: string };
 
 export interface ElectronVisitorCode {
@@ -308,6 +311,12 @@ export interface ElectronAPI {
     cancel(): Promise<boolean>;
     /** A visitor with a staff-issued code. */
     codeLogin(code: string): Promise<ElectronLoginResult>;
+    /** Which sign-in methods the server offers (the PC needs no settings of its own). */
+    config(): Promise<{ classCode: boolean; adminSignIn: boolean; google: boolean; reachable: boolean }>;
+    /** A class's student code (with a student number or @pcu.edu.ph email) or its faculty code. */
+    classLogin(args: { code: string; identity?: string; name?: string }): Promise<ElectronLoginResult>;
+    /** An administrator's email and the server's administrator passphrase. */
+    adminLogin(args: { email: string; passphrase: string }): Promise<ElectronLoginResult>;
   };
   consent: {
     get(version: string): Promise<{ accepted: boolean; acceptedAt: number }>;
@@ -465,6 +474,8 @@ export interface ElectronAPI {
   classes: {
     list(filter?: { professorEmail?: string; comlabId?: string }): Promise<ElectronClassRow[]>;
     upsert(cls: Partial<ElectronClassRow>): Promise<ElectronClassRow>;
+    /** Replaces a class's student code (`join`) or professor code (`faculty`); returns the new code. */
+    rotateCode(args: { classId: number; which: "join" | "faculty" }): Promise<string>;
     addException(args: {
       classId: number;
       date: string;

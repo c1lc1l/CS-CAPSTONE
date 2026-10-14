@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import time
 from datetime import datetime, timedelta, timezone
 from urllib import error, parse, request
@@ -23,6 +24,10 @@ ALLOWED_DOMAIN = (os.environ.get("RUNA_ALLOWED_DOMAIN", "pcu.edu.ph") or "pcu.ed
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 OVERRIDE_STATUSES = ("present", "late", "absent", "excused")
+# Class sign-in codes: 6 characters, no I, L, O, 0 or 1. Must match policy_handler.CLASS_CODE_RE.
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+CLASS_CODE_RE = re.compile(r"^[ABCDEFGHJKMNPQRSTUVWXYZ2-9]{6}$")
+FAILURE_TABLE = "auth_failures"
 
 ALL = ("admin", "professor", "student", "system")
 STAFF = ("admin", "professor")
@@ -39,6 +44,7 @@ OP_ROLES = {
     "attendance_close_stale": ALL,
     "class_list": ALL,
     "class_upsert": STAFF,
+    "class_code_rotate": STAFF,
     "roster_list": STAFF,
     "roster_replace": STAFF,
     "class_exception_add": STAFF,
@@ -54,6 +60,7 @@ OP_ROLES = {
 
 
 # --- BEGIN RUNA AUTH (identical in every handler; verified by test_lambdas.py) ---
+# One key, or several separated by commas so a new key can be rolled out before the old one is retired.
 RUNA_API_KEY = os.environ.get("RUNA_API_KEY", "").strip()
 RUNA_TOKEN_SECRET = os.environ.get("RUNA_TOKEN_SECRET", "").strip()
 ALLOW_UNAUTHENTICATED = os.environ.get("RUNA_ALLOW_UNAUTHENTICATED", "").strip() == "1"
@@ -70,7 +77,7 @@ def _b64u_decode(text: str) -> bytes:
 
 
 def _sign_token(claims: dict, secret: str) -> str:
-    """Session token: v1.<claims>.<HMAC-SHA256>. Issued by the policy Lambda after Google sign-in."""
+    """Session token: v1.<claims>.<HMAC-SHA256>. Issued by the policy Lambda after a sign-in."""
     body = _b64u(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode("utf-8"))
     sig = hmac.new(secret.encode("utf-8"), f"{TOKEN_VERSION}.{body}".encode("ascii"), hashlib.sha256).digest()
     return f"{TOKEN_VERSION}.{body}.{_b64u(sig)}"
@@ -108,16 +115,19 @@ def _authorize(event, op, op_roles, now=None):
     Two credentials. The shared key (x-runa-key) proves the caller is the RUNA app and, alone,
     grants only the limited "system" role (boot-time station sync, pre-login audit rows, sign-in
     itself). Who a person is and what role they hold comes ONLY from the signed session token
-    (x-runa-token), which the policy Lambda issues after verifying a Google sign-in. A role or
+    (x-runa-token), which the policy Lambda issues after verifying a sign-in. A role or
     user named in any other header is ignored, so extracting the key from a PC does not let anyone
     act as an admin.
     """
     h = _auth_headers(event)
-    if not RUNA_API_KEY:
+    keys = [k.strip() for k in RUNA_API_KEY.split(",") if k.strip()]
+    if not keys:
         if ALLOW_UNAUTHENTICATED:  # local experiments only
             return {"role": h.get("x-runa-role", "admin").strip().lower(), "user": h.get("x-runa-user", "").strip().lower(), "name": ""}, None
         return None, (500, "server_not_configured")
-    if not hmac.compare_digest(h.get("x-runa-key", "").encode("utf-8"), RUNA_API_KEY.encode("utf-8")):
+    supplied = h.get("x-runa-key", "").encode("utf-8")
+    # Every key is compared, so the time taken does not reveal which one matched.
+    if not any([hmac.compare_digest(supplied, k.encode("utf-8")) for k in keys]):
         return None, (401, "unauthorized")
     token = h.get("x-runa-token", "").strip()
     if token:
@@ -540,7 +550,16 @@ def _normalize_exception(e):
     }
 
 
-def _normalize_class_row(row, exceptions=()):
+def _may_see_codes(row, ctx):
+    """Class sign-in codes are shown only to an administrator and to the class's own professor."""
+    if not ctx:
+        return False
+    if ctx["role"] == "admin":
+        return True
+    return ctx["role"] == "professor" and _same_user(row.get("professor_email"), ctx["user"])
+
+
+def _normalize_class_row(row, exceptions=(), ctx=None):
     def _hm(v):
         return str(v or "")[:5]
 
@@ -563,10 +582,28 @@ def _normalize_class_row(row, exceptions=()):
         "termStart": _day(row.get("term_start")),
         "termEnd": _day(row.get("term_end")),
         "exceptions": [_normalize_exception(e) for e in exceptions],
+        # Everyone else (students, machines) gets blanks: a student who could read the codes could
+        # sign in as the professor or for a class they are not in.
+        "joinCode": str(row.get("join_code") or "") if _may_see_codes(row, ctx) else "",
+        "facultyCode": str(row.get("faculty_code") or "") if _may_see_codes(row, ctx) else "",
     }
 
 
-def _op_class_list(body: dict):
+def _class_code_taken(code):
+    q = parse.urlencode({"select": "id", "or": f"(join_code.eq.{code},faculty_code.eq.{code})", "limit": "1"})
+    return bool(_http_json("GET", f"{SUPABASE_URL}/rest/v1/{CLASS_TABLE}?{q}", headers=_headers()) or [])
+
+
+def _fresh_class_code():
+    """A code no class uses in either column. The unique indexes are the last line of defence."""
+    for _ in range(12):
+        code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(6))
+        if not _class_code_taken(code):
+            return code
+    raise RuntimeError("could not generate a unique class code")
+
+
+def _op_class_list(body: dict, ctx=None):
     parts = [("select", "*"), ("order", "start_time.asc")]
     prof = str(body.get("professorEmail") or "").strip()
     comlab_id = str(body.get("comlabId") or "").strip()
@@ -585,7 +622,7 @@ def _op_class_list(body: dict):
         eq = parse.urlencode({"select": "*", "class_id": f"in.({','.join(ids)})", "exception_date": f"gte.{since}", "order": "exception_date.asc"})
         for e in _http_json("GET", f"{SUPABASE_URL}/rest/v1/{EXCEPTION_TABLE}?{eq}", headers=_headers()) or []:
             by_class.setdefault(e.get("class_id"), []).append(e)
-    return {"ok": True, "rows": [_normalize_class_row(r, by_class.get(r.get("id"), [])) for r in rows]}
+    return {"ok": True, "rows": [_normalize_class_row(r, by_class.get(r.get("id"), []), ctx) for r in rows]}
 
 
 def _ensure_professor_account(email, display_name, created_by):
@@ -652,12 +689,34 @@ def _op_class_upsert(body: dict, ctx):
         rows = _http_json("PATCH", url, payload=payload, headers=_headers("return=representation")) or []
     else:
         url = f"{SUPABASE_URL}/rest/v1/{CLASS_TABLE}"
+        payload["join_code"] = _fresh_class_code()
+        payload["faculty_code"] = _fresh_class_code()
         rows = _http_json("POST", url, payload=payload, headers=_headers("return=representation")) or []
     if not rows:
         return {"ok": False, "error": "class_not_found"}
     if ctx["role"] == "admin":
         _ensure_professor_account(professor_email, payload["professor_name"], ctx["user"])
-    return {"ok": True, "row": _normalize_class_row(rows[0])}
+    return {"ok": True, "row": _normalize_class_row(rows[0], (), ctx)}
+
+
+def _op_class_code_rotate(body: dict, ctx):
+    """Replaces a class's student code (`join`) or professor code (`faculty`), for example after it leaked."""
+    class_id = _opt_int(body.get("classId"))
+    which = str(body.get("which") or "join")
+    if class_id is None or which not in ("join", "faculty"):
+        return {"ok": False, "error": "invalid_request"}
+    column = "join_code" if which == "join" else "faculty_code"
+    code = _fresh_class_code()
+    rows = _http_json(
+        "PATCH",
+        f"{SUPABASE_URL}/rest/v1/{CLASS_TABLE}?id=eq.{class_id}",
+        payload={column: code, "updated_at": _now_iso()},
+        headers=_headers("return=representation"),
+    ) or []
+    if not rows:
+        return {"ok": False, "error": "class_not_found"}
+    _audit(ctx, "class_code_rotated", {"classId": class_id, "which": which}, "medium")
+    return {"ok": True, "which": which, "code": code}
 
 
 def _op_roster_list(body: dict):
@@ -975,6 +1034,7 @@ def _op_retention_sweep(body, ctx):
         "auditEvents": _delete_older(TABLE, "created_at", cutoff),
         "attendance": _delete_older(ATT_TABLE, "time_in", cutoff),
         "visitorCodes": _delete_older(CODE_TABLE, "expires_at", (datetime.now(timezone.utc) - timedelta(days=7)).isoformat(), key="code"),
+        "failedSignIns": _delete_older(FAILURE_TABLE, "at", (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()),
     }
     _audit(ctx, "retention_sweep", {"olderThanDays": days, "counts": counts}, "high")
     return {"ok": True, "cutoff": cutoff, "counts": counts}
@@ -1039,6 +1099,8 @@ def lambda_handler(event, _context):
             refused = _guard_class_upsert(body, ctx)
         elif op in ("roster_list", "roster_replace"):
             refused = _guard_roster(body, ctx)
+        elif op == "class_code_rotate":
+            refused = _guard_class_ownership(_opt_int(body.get("classId")), ctx)
         elif op in ("class_exception_add", "attendance_override_list", "attendance_override_set", "attendance_override_clear", "exam_report"):
             refused = _guard_class_ownership(_opt_int(body.get("classId")), ctx) if (ctx["role"] == "professor" or op != "exam_report") else None
         elif op == "class_exception_remove":
@@ -1063,9 +1125,11 @@ def lambda_handler(event, _context):
         elif op == "attendance_close_stale":
             result = _op_attendance_close_stale(body)
         elif op == "class_list":
-            result = _op_class_list(body)
+            result = _op_class_list(body, ctx)
         elif op == "class_upsert":
             result = _op_class_upsert(body, ctx)
+        elif op == "class_code_rotate":
+            result = _op_class_code_rotate(body, ctx)
         elif op == "roster_list":
             result = _op_roster_list(body)
         elif op == "roster_replace":

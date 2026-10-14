@@ -16,6 +16,15 @@ EXAM_TABLE = "exam_mode"
 STATION_TABLE = "stations"
 STATION_COMLABS = ("08", "09", "10", "11", "12")
 CLASS_TABLE = "classes"
+ROSTER_TABLE = "class_roster"
+FAILURE_TABLE = "auth_failures"
+# 6 characters, no I, L, O, 0 or 1. Must match CLASS_CODE_RE in runa_audit_handler.py.
+CLASS_CODE_RE = re.compile(r"^[ABCDEFGHJKMNPQRSTUVWXYZ2-9]{6}$")
+# Failed sign-ins allowed per window. A lab shares one public address, hence the generous per-address limit.
+FAIL_WINDOW_MIN = 10
+FAIL_LIMIT_IP = 40
+FAIL_LIMIT_ID = 8
+FAIL_LIMIT_ADMIN = 5
 ADOPTION_TABLE = "policy_adoption"
 # Must match BehaviorId in src/app/constants/policyMapping.ts (checked by test_auth.py).
 BEHAVIOR_IDS = (
@@ -28,6 +37,9 @@ BEHAVIOR_IDS = (
 )
 # Google sign-in. Only accounts on this domain may sign in at all.
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+# Shared passphrase for administrator sign-in while Google sign-in is unavailable.
+ADMIN_PASSPHRASE = os.environ.get("RUNA_ADMIN_PASSPHRASE", "").strip()
 ALLOWED_DOMAIN = (os.environ.get("RUNA_ALLOWED_DOMAIN", "pcu.edu.ph") or "pcu.edu.ph").strip().lower()
 BOOTSTRAP_ADMINS = {e.strip().lower() for e in os.environ.get("RUNA_BOOTSTRAP_ADMINS", "").split(",") if e.strip()}
 GOOGLE_ISSUERS = ("accounts.google.com", "https://accounts.google.com")
@@ -65,6 +77,9 @@ OP_ROLES = {
     # Sign-in itself: the caller has no session yet, so only the machine role may call these.
     "auth_google": ("system",),
     "auth_code": ("system",),
+    "auth_class_code": ("system",),
+    "auth_admin": ("system",),
+    "auth_config": ("system",),
     "account_list": ("admin",),
     "account_set": ("admin",),
     "access_code_issue": STAFF,
@@ -77,6 +92,7 @@ MAX_EXAM_MINUTES = 8 * 60
 
 
 # --- BEGIN RUNA AUTH (identical in every handler; verified by test_lambdas.py) ---
+# One key, or several separated by commas so a new key can be rolled out before the old one is retired.
 RUNA_API_KEY = os.environ.get("RUNA_API_KEY", "").strip()
 RUNA_TOKEN_SECRET = os.environ.get("RUNA_TOKEN_SECRET", "").strip()
 ALLOW_UNAUTHENTICATED = os.environ.get("RUNA_ALLOW_UNAUTHENTICATED", "").strip() == "1"
@@ -93,7 +109,7 @@ def _b64u_decode(text: str) -> bytes:
 
 
 def _sign_token(claims: dict, secret: str) -> str:
-    """Session token: v1.<claims>.<HMAC-SHA256>. Issued by the policy Lambda after Google sign-in."""
+    """Session token: v1.<claims>.<HMAC-SHA256>. Issued by the policy Lambda after a sign-in."""
     body = _b64u(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode("utf-8"))
     sig = hmac.new(secret.encode("utf-8"), f"{TOKEN_VERSION}.{body}".encode("ascii"), hashlib.sha256).digest()
     return f"{TOKEN_VERSION}.{body}.{_b64u(sig)}"
@@ -131,16 +147,19 @@ def _authorize(event, op, op_roles, now=None):
     Two credentials. The shared key (x-runa-key) proves the caller is the RUNA app and, alone,
     grants only the limited "system" role (boot-time station sync, pre-login audit rows, sign-in
     itself). Who a person is and what role they hold comes ONLY from the signed session token
-    (x-runa-token), which the policy Lambda issues after verifying a Google sign-in. A role or
+    (x-runa-token), which the policy Lambda issues after verifying a sign-in. A role or
     user named in any other header is ignored, so extracting the key from a PC does not let anyone
     act as an admin.
     """
     h = _auth_headers(event)
-    if not RUNA_API_KEY:
+    keys = [k.strip() for k in RUNA_API_KEY.split(",") if k.strip()]
+    if not keys:
         if ALLOW_UNAUTHENTICATED:  # local experiments only
             return {"role": h.get("x-runa-role", "admin").strip().lower(), "user": h.get("x-runa-user", "").strip().lower(), "name": ""}, None
         return None, (500, "server_not_configured")
-    if not hmac.compare_digest(h.get("x-runa-key", "").encode("utf-8"), RUNA_API_KEY.encode("utf-8")):
+    supplied = h.get("x-runa-key", "").encode("utf-8")
+    # Every key is compared, so the time taken does not reveal which one matched.
+    if not any([hmac.compare_digest(supplied, k.encode("utf-8")) for k in keys]):
         return None, (401, "unauthorized")
     token = h.get("x-runa-token", "").strip()
     if token:
@@ -403,8 +422,10 @@ SCHEMA_CHECKS = (
     (9, "class_exceptions", ("class_id", "exception_date", "kind", "start_time", "end_time", "note", "created_by")),
     (9, "classes", ("term_start", "term_end")),
     (9, "stations", ("auto_start", "kiosk", "lock_until_sign_in", "machine_guid", "guid_changed_at")),
+    (11, "classes", ("join_code", "faculty_code")),
+    (11, "auth_failures", ("id", "bucket", "at")),
 )
-LATEST_MIGRATION = 10
+LATEST_MIGRATION = 11
 
 
 def _op_schema_status():
@@ -530,18 +551,23 @@ def _op_auth_google(body):
     return _issue_session(email, role, name, hours)
 
 
-def _op_auth_code(body):
+def _op_auth_code(body, ip=""):
     """Redeems a staff-issued visitor code on a PC in the code's lab; returns a short guest session."""
     if not RUNA_TOKEN_SECRET:
         return {"ok": False, "error": "server_not_configured"}
     code = str(body.get("code") or "").strip().upper()
     comlab = str(body.get("comlabId") or "").strip()
+    buckets = _attempt_buckets(ip)
+    if _throttled(buckets):
+        return {"ok": False, "error": "too_many_attempts"}
     if not re.fullmatch(r"[0-9A-F]{6}", code):
+        _record_failure(buckets)
         return {"ok": False, "error": "invalid_code"}
     for _attempt in range(2):
         q = parse.urlencode({"select": "*", "code": f"eq.{code}", "limit": "1"})
         rows = _http_json("GET", f"{SUPABASE_URL}/rest/v1/{CODE_TABLE}?{q}", headers=_headers()) or []
         if not rows:
+            _record_failure(buckets)
             return {"ok": False, "error": "invalid_code"}
         row = rows[0]
         expires = _iso_to_ms(row.get("expires_at")) / 1000.0
@@ -564,6 +590,161 @@ def _op_auth_code(body):
             hours = min(GUEST_TOKEN_HOURS, max(0.0, (expires - now) / 3600.0))
             return _issue_session(f"guest-{code}-{used + 1}@runa.access", "student", "Visitor", hours, now)
     return {"ok": False, "error": "code_busy"}
+
+
+# --- Class codes, administrator passphrase and sign-in throttling -------------------------------
+#
+# Prototype sign-in for when Google sign-in is not available. The codes only prove "this person
+# was told the code for this class"; the identity a student types is NOT verified. The limits that
+# make that acceptable for a prototype: a student code works only on a PC in the class's lab, only
+# while the class is in session, and the session ends when the class does.
+
+
+def _failure_count(bucket):
+    since = (datetime.now(timezone.utc) - timedelta(minutes=FAIL_WINDOW_MIN)).isoformat()
+    q = parse.urlencode({"select": "id", "bucket": f"eq.{bucket}", "at": f"gte.{since}", "limit": "100"})
+    return len(_http_json("GET", f"{SUPABASE_URL}/rest/v1/{FAILURE_TABLE}?{q}", headers=_headers()) or [])
+
+
+def _throttled(buckets):
+    """True if any (bucket, limit) has had that many failures recently."""
+    return any(_failure_count(b) >= limit for b, limit in buckets)
+
+
+def _record_failure(buckets):
+    for bucket, _limit in buckets:
+        try:
+            _http_json("POST", f"{SUPABASE_URL}/rest/v1/{FAILURE_TABLE}", payload={"bucket": bucket}, headers=_headers("return=minimal"))
+        except RuntimeError:
+            pass  # failing to record must not turn a refusal into a crash
+
+
+def _attempt_buckets(ip, *extra):
+    out = [(f"ip:{ip}", FAIL_LIMIT_IP)] if ip else []
+    out.extend(extra)
+    return out
+
+
+def _class_exceptions(class_id):
+    q = parse.urlencode({"select": "*", "class_id": f"eq.{class_id}"})
+    return _http_json("GET", f"{SUPABASE_URL}/rest/v1/{EXCEPTION_TABLE}?{q}", headers=_headers()) or []
+
+
+def _roster_entry(class_id, identity):
+    """The roster row whose email or student number is `identity`, or None."""
+    q = parse.urlencode({"select": "*", "class_id": f"eq.{class_id}", "limit": "1000"})
+    for r in _http_json("GET", f"{SUPABASE_URL}/rest/v1/{ROSTER_TABLE}?{q}", headers=_headers()) or []:
+        if identity == str(r.get("student_email") or "").strip().lower():
+            return r
+        if str(r.get("student_no") or "").strip().lower() == identity:
+            return r
+    return None
+
+
+def _op_auth_class_code(body, ip=""):
+    """
+    Signs in with a class's code. The student code (join_code) signs a student in to that class; the
+    faculty code signs in the class's professor. Both are checked against the class's lab, and the
+    student code against the class's schedule.
+    """
+    if not RUNA_TOKEN_SECRET:
+        return {"ok": False, "error": "server_not_configured"}
+    code = str(body.get("code") or "").strip().upper()
+    identity = str(body.get("identity") or "").strip().lower()[:120]
+    comlab = str(body.get("comlabId") or "").strip()
+    buckets = _attempt_buckets(ip, *([(f"id:{identity}", FAIL_LIMIT_ID)] if identity else []))
+    if _throttled(buckets):
+        return {"ok": False, "error": "too_many_attempts"}
+    if not CLASS_CODE_RE.match(code):
+        _record_failure(buckets)
+        return {"ok": False, "error": "invalid_code"}
+
+    q = parse.urlencode({"select": "*", "or": f"(join_code.eq.{code},faculty_code.eq.{code})", "limit": "2"})
+    rows = _http_json("GET", f"{SUPABASE_URL}/rest/v1/{CLASS_TABLE}?{q}", headers=_headers()) or []
+    if len(rows) != 1:  # unknown, or (never expected) ambiguous between a student and a faculty code
+        _record_failure(buckets)
+        return {"ok": False, "error": "invalid_code"}
+    cls = rows[0]
+    label = f"{cls.get('course_code') or ''} {cls.get('section') or ''}".strip()
+
+    if str(cls.get("faculty_code") or "") == code:
+        email = str(cls.get("professor_email") or "").strip().lower()
+        account = _account_row(email)
+        if account and not account.get("active", True):
+            return {"ok": False, "error": "account_disabled"}
+        name = str(cls.get("professor_name") or (account or {}).get("display_name") or email.split("@")[0])
+        resp = _issue_session(email, "professor", name, STAFF_TOKEN_HOURS)
+        resp.update({"classId": cls["id"], "className": label})
+        return resp
+
+    if str(cls.get("comlab_id")) != comlab:
+        return {"ok": False, "error": "wrong_lab"}
+    left = _minutes_left(cls, _class_exceptions(cls["id"]), _local_now())
+    if left is None:
+        return {"ok": False, "error": "class_not_in_session"}
+    if not identity:
+        return {"ok": False, "error": "identity_required"}
+
+    entry = _roster_entry(cls["id"], identity)
+    if entry:
+        email = str(entry.get("student_email") or "").strip().lower()
+        name = str(entry.get("full_name") or "").strip() or email.split("@")[0]
+    elif "@" in identity:
+        if not re.fullmatch(r"[a-z0-9._%+\-]+@" + re.escape(ALLOWED_DOMAIN), identity):
+            return {"ok": False, "error": "wrong_domain"}
+        # Not on the roster: recorded as a walk-in, with the name they typed.
+        email = identity
+        name = str(body.get("name") or "").strip()[:80] or email.split("@")[0]
+    else:
+        _record_failure(buckets)
+        return {"ok": False, "error": "not_on_roster"}
+
+    account = _account_row(email)
+    if account and not account.get("active", True):
+        return {"ok": False, "error": "account_disabled"}
+    # The session ends shortly after the class does.
+    hours = min(STUDENT_TOKEN_HOURS, (left + 30) / 60.0)
+    resp = _issue_session(email, "student", name, hours)
+    resp.update({"classId": cls["id"], "className": label, "onRoster": bool(entry)})
+    return resp
+
+
+def _op_auth_admin(body, ip=""):
+    """Administrator sign-in: an address from RUNA_BOOTSTRAP_ADMINS (or an active admin account) plus the shared passphrase."""
+    if not RUNA_TOKEN_SECRET:
+        return {"ok": False, "error": "server_not_configured"}
+    if not ADMIN_PASSPHRASE:
+        return {"ok": False, "error": "admin_not_configured"}
+    email = str(body.get("email") or "").strip().lower()[:120]
+    buckets = _attempt_buckets(ip, (f"admin:{email}", FAIL_LIMIT_ADMIN))
+    if _throttled(buckets):
+        return {"ok": False, "error": "too_many_attempts"}
+    supplied = hashlib.sha256(str(body.get("passphrase") or "").encode("utf-8")).digest()
+    pass_ok = hmac.compare_digest(supplied, hashlib.sha256(ADMIN_PASSPHRASE.encode("utf-8")).digest())
+    row = _account_row(email) if "@" in email else None
+    is_admin = email in BOOTSTRAP_ADMINS or bool(row and row.get("role") == "admin" and row.get("active", True))
+    # One answer for "wrong passphrase" and "not an administrator", so the screen does not reveal which.
+    if not (pass_ok and is_admin):
+        _record_failure(buckets)
+        return {"ok": False, "error": "invalid_credentials"}
+    name = str((row or {}).get("display_name") or email.split("@")[0])
+    return _issue_session(email, "admin", name, STAFF_TOKEN_HOURS)
+
+
+def _op_auth_config():
+    """What sign-in methods this server offers, so the PC needs no configuration of its own."""
+    google = bool(GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET and RUNA_TOKEN_SECRET)
+    return {
+        "ok": True,
+        "classCode": bool(RUNA_TOKEN_SECRET),
+        "adminSignIn": bool(RUNA_TOKEN_SECRET and ADMIN_PASSPHRASE),
+        "google": google,
+        # A desktop OAuth client's "secret" is not confidential (Google documents this), and the
+        # PC needs it to finish a Google sign-in.
+        "googleClientId": GOOGLE_CLIENT_ID if google else "",
+        "googleClientSecret": GOOGLE_CLIENT_SECRET if google else "",
+        "domain": ALLOWED_DOMAIN,
+    }
 
 
 def _op_access_code_issue(body, ctx):
@@ -967,6 +1148,7 @@ def lambda_handler(event, _context):
         if denied:
             return _resp(denied[0], {"ok": False, "error": denied[1]})
         _ensure_config()
+        ip = str(event.get("requestContext", {}).get("http", {}).get("sourceIp") or "")
         if op == "list_blocked_domains":
             result = _op_list_domains()
         elif op == "upsert_blocked_domain":
@@ -998,7 +1180,13 @@ def lambda_handler(event, _context):
         elif op == "auth_google":
             result = _op_auth_google(body)
         elif op == "auth_code":
-            result = _op_auth_code(body)
+            result = _op_auth_code(body, ip)
+        elif op == "auth_class_code":
+            result = _op_auth_class_code(body, ip)
+        elif op == "auth_admin":
+            result = _op_auth_admin(body, ip)
+        elif op == "auth_config":
+            result = _op_auth_config()
         elif op == "account_list":
             result = _op_account_list()
         elif op == "account_set":

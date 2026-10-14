@@ -20,8 +20,9 @@ export const MIGRATIONS: ReadonlyArray<MigrationInfo> = [
   { number: 6, file: "006_exam_mode_workstation.sql", purpose: "Exam mode and the workstation id on audit rows" },
   { number: 7, file: "007_stations.sql", purpose: "Admin-assigned PC designation" },
   { number: 8, file: "008_policy_adoption.sql", purpose: "Recording which policies the institution has adopted" },
-  { number: 9, file: "009_identity_and_flows.sql", purpose: "Google accounts and roles, per-person consent, visitor codes, attendance corrections, class calendar, remote PC settings" },
+  { number: 9, file: "009_identity_and_flows.sql", purpose: "Accounts and roles, per-person consent, visitor codes, attendance corrections, class calendar, remote PC settings" },
   { number: 10, file: "010_security_rls.sql", purpose: "Locks every table so only the Lambdas can reach it" },
+  { number: 11, file: "011_class_codes.sql", purpose: "Per-class sign-in codes and failed sign-in tracking" },
 ];
 
 export const BUNDLE_FILE = "aws/supabase/ALL_MIGRATIONS.sql";

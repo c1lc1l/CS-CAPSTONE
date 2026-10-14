@@ -59,7 +59,7 @@ await test("the bundle is idempotent (second run changes nothing and does not fa
 await test("every RUNA table has row level security on", async () => {
   const r = await db.query("select tablename, rowsecurity from pg_tables where schemaname = 'public'");
   const expected = [
-    "access_codes", "accounts", "approval_requests", "attendance_overrides", "audit_log", "blocked_domains",
+    "access_codes", "accounts", "approval_requests", "attendance_overrides", "audit_log", "auth_failures", "blocked_domains",
     "class_exceptions", "class_roster", "classes", "consents", "exam_mode", "lab_attendance_sessions",
     "policy_adoption", "runa_knowledge_chunks", "stations",
   ];
@@ -89,6 +89,7 @@ await test("columns the Lambdas read and write exist", async () => {
     class_exceptions: ["class_id", "exception_date", "kind", "start_time", "end_time"],
     classes: ["term_start", "term_end"],
     stations: ["auto_start", "kiosk", "lock_until_sign_in", "machine_guid", "guid_changed_at"],
+    auth_failures: ["id", "bucket", "at"],
   };
   for (const [table, cols] of Object.entries(need)) {
     const r = await db.query("select column_name from information_schema.columns where table_schema='public' and table_name=$1", [table]);
@@ -123,6 +124,18 @@ await test("a class roster rejects duplicate students and cascades on class dele
   await rejects(db, `insert into class_roster (class_id, student_email) values (${cid}, 'a@x.ph')`, /duplicate key|unique/i);
   await db.exec(`delete from classes where id = ${cid}`);
   assert.equal((await db.query("select count(*)::int as n from class_roster")).rows[0].n, 0);
+});
+
+await test("class codes: unique per column, and re-running the bundle gives code-less classes codes", async () => {
+  await db.exec("insert into classes (course_code, professor_email, comlab_id, start_time, end_time) values ('CODELESS','p@x.ph','08','09:00','10:00')");
+  assert.equal((await db.query("select join_code from classes where course_code = 'CODELESS'")).rows[0].join_code, null);
+  await db.exec(bundle);
+  const r = (await db.query("select join_code, faculty_code from classes where course_code = 'CODELESS'")).rows[0];
+  assert.match(r.join_code, /^[A-HJ-KM-NP-Z2-9]{6}$/);
+  assert.match(r.faculty_code, /^[A-HJ-KM-NP-Z2-9]{6}$/);
+  await db.exec("insert into classes (course_code, professor_email, comlab_id, start_time, end_time, join_code) values ('A1','p@x.ph','08','09:00','10:00','ZZZZZZ')");
+  await rejects(db, "insert into classes (course_code, professor_email, comlab_id, start_time, end_time, join_code) values ('A2','p@x.ph','08','09:00','10:00','ZZZZZZ')", /duplicate key|unique/i);
+  await db.exec("delete from classes where course_code in ('CODELESS','A1')");
 });
 
 await test("accounts: roles are restricted and emails must be lowercase", async () => {

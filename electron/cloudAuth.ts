@@ -13,7 +13,7 @@ export const HEADER_TOKEN = "x-runa-token";
 export function buildCloudHeaders(apiKey: string, sessionToken: string | null | undefined): Record<string, string> {
   const key = apiKey.trim();
   if (!key) {
-    throw new Error("RUNA_API_KEY is not set. Add it to the .env file beside the app (see .env.example).");
+    throw new Error("RUNA_API_KEY is not set. This build was made without runa.config.json (see runa.config.example.json), or set it in a .env beside the app.");
   }
   const headers: Record<string, string> = {
     "content-type": "application/json",

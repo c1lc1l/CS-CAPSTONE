@@ -1,0 +1,5 @@
+{
+  "_note": "Copy to runa.config.json (which git ignores) and fill in. It is packed INTO the exe at build time, so lab PCs need no .env. Only these two keys are allowed; everything else lives on the Lambdas.",
+  "RUNA_API_KEY": "paste the same value you set as RUNA_API_KEY on the audit, policy and approvals Lambdas",
+  "AI_LAMBDA_URL": "https://REPLACE_WITH_YOUR_AI_LAMBDA_FUNCTION_URL/"
+}

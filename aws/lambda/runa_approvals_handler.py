@@ -20,6 +20,7 @@ OP_ROLES = {
 
 
 # --- BEGIN RUNA AUTH (identical in every handler; verified by test_lambdas.py) ---
+# One key, or several separated by commas so a new key can be rolled out before the old one is retired.
 RUNA_API_KEY = os.environ.get("RUNA_API_KEY", "").strip()
 RUNA_TOKEN_SECRET = os.environ.get("RUNA_TOKEN_SECRET", "").strip()
 ALLOW_UNAUTHENTICATED = os.environ.get("RUNA_ALLOW_UNAUTHENTICATED", "").strip() == "1"
@@ -36,7 +37,7 @@ def _b64u_decode(text: str) -> bytes:
 
 
 def _sign_token(claims: dict, secret: str) -> str:
-    """Session token: v1.<claims>.<HMAC-SHA256>. Issued by the policy Lambda after Google sign-in."""
+    """Session token: v1.<claims>.<HMAC-SHA256>. Issued by the policy Lambda after a sign-in."""
     body = _b64u(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode("utf-8"))
     sig = hmac.new(secret.encode("utf-8"), f"{TOKEN_VERSION}.{body}".encode("ascii"), hashlib.sha256).digest()
     return f"{TOKEN_VERSION}.{body}.{_b64u(sig)}"
@@ -74,16 +75,19 @@ def _authorize(event, op, op_roles, now=None):
     Two credentials. The shared key (x-runa-key) proves the caller is the RUNA app and, alone,
     grants only the limited "system" role (boot-time station sync, pre-login audit rows, sign-in
     itself). Who a person is and what role they hold comes ONLY from the signed session token
-    (x-runa-token), which the policy Lambda issues after verifying a Google sign-in. A role or
+    (x-runa-token), which the policy Lambda issues after verifying a sign-in. A role or
     user named in any other header is ignored, so extracting the key from a PC does not let anyone
     act as an admin.
     """
     h = _auth_headers(event)
-    if not RUNA_API_KEY:
+    keys = [k.strip() for k in RUNA_API_KEY.split(",") if k.strip()]
+    if not keys:
         if ALLOW_UNAUTHENTICATED:  # local experiments only
             return {"role": h.get("x-runa-role", "admin").strip().lower(), "user": h.get("x-runa-user", "").strip().lower(), "name": ""}, None
         return None, (500, "server_not_configured")
-    if not hmac.compare_digest(h.get("x-runa-key", "").encode("utf-8"), RUNA_API_KEY.encode("utf-8")):
+    supplied = h.get("x-runa-key", "").encode("utf-8")
+    # Every key is compared, so the time taken does not reveal which one matched.
+    if not any([hmac.compare_digest(supplied, k.encode("utf-8")) for k in keys]):
         return None, (401, "unauthorized")
     token = h.get("x-runa-token", "").strip()
     if token:

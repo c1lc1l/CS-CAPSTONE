@@ -11,7 +11,8 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "vite build && npm run build:electron",
     "build:sidecar": "python python-service/build_sidecar.py",
-    "build:win": "npm run build && electron-builder --win portable",
+    "check:config": "node --no-warnings scripts/check_build_config.mjs",
+    "build:win": "npm run check:config && npm run build && electron-builder --win portable",
     "test": "npm run build:electron && node scripts/run_tests.mjs",
     "preview": "vite preview"
   },
@@ -105,6 +106,7 @@
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
+      "runa.config.json",
       "package.json"
     ],
     "extraResources": [

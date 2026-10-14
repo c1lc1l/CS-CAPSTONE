@@ -58,7 +58,7 @@ test("every sign-in error the cloud can return has a message", () => {
     const end = src.indexOf("\n\n\n", start);
     return src.slice(start, end);
   };
-  const body = ["_check_google_claims", "_op_auth_google", "_op_auth_code"].map(slice).join("\n");
+  const body = ["_check_google_claims", "_op_auth_google", "_op_auth_code", "_op_auth_class_code", "_op_auth_admin"].map(slice).join("\n");
   const codes = new Set([
     ...[...body.matchAll(/return "([a-z_]+)"/g)].map((m) => m[1]),
     ...[...body.matchAll(/"error": "([a-z_]+)"/g)].map((m) => m[1]),

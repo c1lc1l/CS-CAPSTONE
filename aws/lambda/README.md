@@ -15,7 +15,7 @@ Runtime: Python 3.12, standard library only, so a single-file zip is enough.
 ## 1. Database
 
 Run **`aws/supabase/ALL_MIGRATIONS.sql`** once in the Supabase SQL editor. It contains migrations
-001-010 in order and every statement is idempotent, so it is safe on a project that already has some
+001-011 in order and every statement is idempotent, so it is safe on a project that already has some
 of them. Regenerate it with `python scripts/build_sql_bundle.py` after adding a migration (`npm test`
 fails if it is stale).
 
@@ -41,6 +41,7 @@ write these tables directly, bypassing the Lambdas.
 | 008 policy adoption | `policy_adoption` |
 | 009 identity and flows | `accounts`, `consents`, `access_codes`, `attendance_overrides`, `class_exceptions`, class term dates, per-station remote settings and hardware identity |
 | 010 security | row level security on every table, no anon/authenticated access |
+| 011 class codes | `classes.join_code` / `faculty_code` (backfilled), `auth_failures` (its own row level security) |
 
 ## 2. Environment variables
 
@@ -50,7 +51,7 @@ All three data handlers (`audit`, `policy`, `approvals`):
 | --- | --- | --- |
 | `SUPABASE_URL` | yes | Project URL, no trailing slash |
 | `SUPABASE_SERVICE_ROLE_KEY` | yes | Service role key (bypasses RLS). Lambda only; never on a PC |
-| `RUNA_API_KEY` | yes | Shared secret every request sends as `x-runa-key`. **With no key set the Lambda refuses all requests** |
+| `RUNA_API_KEY` | yes | Shared secret every request sends as `x-runa-key`. One key, or several separated by commas so a new key can be rolled out before the old one is retired. **With no key set the Lambda refuses all requests** |
 | `RUNA_TOKEN_SECRET` | yes | A second long random value. Signs and verifies the session token (`x-runa-token`). Without it nobody can sign in. Must be identical on all three |
 | `RUNA_ALLOW_UNAUTHENTICATED` | no | Set to `1` only for local experiments; disables the key check |
 | `RUNA_ALLOWED_DOMAIN` | no | Email domain allowed to sign in (audit, policy). Default `pcu.edu.ph` |
@@ -59,12 +60,13 @@ Policy Lambda only:
 
 | Variable | Required | Meaning |
 | --- | --- | --- |
-| `GOOGLE_CLIENT_ID` | yes | The OAuth client ID of the desktop app. A Google ID token is accepted only if its audience is this value |
-| `RUNA_BOOTSTRAP_ADMINS` | yes, at first | Comma-separated @pcu.edu.ph addresses that are administrators regardless of the accounts table (so there is someone to add the first professors) |
+| `RUNA_ADMIN_PASSPHRASE` | yes, for admin sign-in | The shared administrator passphrase (long, 20+ characters). Without it nobody can sign in as administrator |
+| `RUNA_BOOTSTRAP_ADMINS` | yes | Comma-separated @pcu.edu.ph addresses allowed to sign in as administrator (together with the passphrase) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | no | Turn Google sign-in on. Both are handed to the desktop by `auth_config`, so PCs need no Google settings. Off until the university approves it |
 | `RUNA_TZ_OFFSET_MIN` | no | Minutes ahead of UTC for class schedules. Default `480` (Philippines) |
 
-On a PC the `.env` beside the app holds `RUNA_API_KEY`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (see
-`.env.example`). Generate the random values with
+A PC holds only `RUNA_API_KEY` and `AI_LAMBDA_URL`, built into the exe from `runa.config.json` (see
+`runa.config.example.json`); nothing else is on a PC. Generate the random values with
 `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 
 AI Lambda: `GROQ_API_KEY` (required), `GROQ_MODEL` (optional, default `llama-3.3-70b-versatile`),
@@ -105,14 +107,31 @@ Two credentials:
 
 1. `x-runa-key`, the shared secret. Alone it grants only the limited **system** role: the boot-time station sync,
    audit rows written before anyone signs in, and the sign-in operations themselves.
-2. `x-runa-token`, a signed session token (HMAC-SHA256, `RUNA_TOKEN_SECRET`) issued by the policy Lambda after it
-   verifies the person's Google ID token with Google (audience, issuer, expiry, verified email, domain, nonce).
-   The role and email in the token are the only source of who is calling. A role or user named in any other header
-   is ignored. Students' tokens last 8 hours, visitors' 4.
+2. `x-runa-token`, a signed session token (HMAC-SHA256, `RUNA_TOKEN_SECRET`) issued by the policy Lambda after a
+   sign-in. The role and email in the token are the only source of who is calling. A role or user named in any other
+   header is ignored.
 
-Roles: `admin` and `professor` come from the `accounts` table (plus `RUNA_BOOTSTRAP_ADMINS`); any other
-@pcu.edu.ph account is a `student`. Assigning a professor to a class creates their account. A deactivated account
-cannot sign in.
+Sign-in methods (policy Lambda, callable only with the key alone):
+
+- **Class student code** (`auth_class_code`): the 6-character `join_code` of a class. Accepted only from a PC in the
+  class's lab, only while a meeting of the class is in session (early-open window included), for a person on the
+  roster (by email or student number) or a @pcu.edu.ph walk-in. The token ends 30 minutes after the class does
+  (at most 8 hours). The identity typed is not verified.
+- **Class faculty code** (same op): the `faculty_code` signs in the class's professor, any time, any lab. Codes are
+  shown only to administrators and to that class's professor, and never cached on a PC.
+- **Administrator** (`auth_admin`): an address in `RUNA_BOOTSTRAP_ADMINS` (or an active admin account) plus
+  `RUNA_ADMIN_PASSPHRASE`. A wrong passphrase and a non-admin give the same answer.
+- **Visitor code** (`auth_code`): lab-scoped, expiring, limited uses, issued by staff.
+- **Google** (`auth_google`): verified with Google (audience, issuer, expiry, verified email, domain, nonce). Off
+  unless `GOOGLE_CLIENT_ID` is set.
+
+All of them are rate-limited: failures are recorded in `auth_failures` and further tries are refused with
+`too_many_attempts` once a PC's address (40 in ten minutes), a student identity (8) or an administrator email (5)
+has too many. Students' tokens last at most 8 hours, visitors' 4, staff 10.
+
+Roles: a class student code gives `student`; a class faculty code gives `professor` for that class's professor;
+the administrator sign-in gives `admin`. The `accounts` table can switch a person off (a deactivated account cannot
+sign in by any method) and lists extra administrators. Assigning a professor to a class creates their account.
 
 On top of the per-operation role table, the Lambdas apply ownership rules:
 
@@ -125,10 +144,11 @@ On top of the per-operation role table, the Lambdas apply ownership rules:
   only its own execution result to an approved request addressed to it.
 - Admins can do everything above.
 
-What it does not do: Google decides who a person is, so a stolen Google session is a stolen Runa session until
-the token expires. The shared key is on every PC; with it a stranger can try to sign in and call `system`
-operations, but cannot read or change records. Roles are not re-checked mid-token: removing a professor's role
-takes effect at their next sign-in (use **ACCESS** to deactivate the account to stop new sign-ins).
+What it does not do: with class codes, a student's identity is self-asserted. Whoever knows the code can sign in
+as any rostered student while the class is in session. The shared key is in every exe; with it a stranger can try
+to sign in (rate-limited) and call `system` operations, but cannot read or change records. Roles are not
+re-checked mid-token: removing someone takes effect at their next sign-in (deactivate the account in **ACCESS**
+to stop new sign-ins; rotate a class's codes if a code leaks).
 
 ## 5. Operations reference
 
@@ -138,7 +158,7 @@ takes effect at their next sign-in (use **ACCESS** to deactivate the account to 
 - `attendance_check_in`, `attendance_check_out`, `attendance_touch` [admin, student(self), system]
 - `attendance_list` [admin, professor(own class)] with `comlabId`, optional `classId`, `since`, `limit`
 - `attendance_close_stale` [all] closes sessions whose machine stopped reporting, at their last-seen time (`staleMinutes`, 5-240, default 20)
-- `class_list` [all], `class_upsert` [admin, professor(own)], `roster_list` and `roster_replace` [admin, professor(own class)]
+- `class_list` [all; sign-in codes only for admin and the class's own professor], `class_upsert` [admin, professor(own)], `class_code_rotate` [admin, professor(own class)], `roster_list` and `roster_replace` [admin, professor(own class)]
 - `class_exception_add` / `class_exception_remove` [admin, professor(own class)]: holidays (`cancelled`) and make-up meetings (`extra`)
 - `attendance_override_list` / `_set` / `_clear` [admin, professor(own class)]: corrections to present, late, absent or excused; a reason is required
 - `exam_report` [admin, professor(own class)]: counts of blocked copy/paste attempts per student for a time range
@@ -150,7 +170,8 @@ takes effect at their next sign-in (use **ACCESS** to deactivate the account to 
 - `station_register`, `station_get` [all] (`station_get` also records that the machine is on and its hardware identity); `station_list`, `station_set`, `station_clear`, `station_settings_set` [admin]; labels `PC-01`..`PC-99`, one machine per label per lab
 - `policy_adoption_list` [all], `policy_adoption_set` [admin]; confirming requires a `documentRef`
 - `schema_status` [admin] probes every table/column the app needs and names the migration that adds each
-- `auth_google`, `auth_code` [system only]: sign-in with a Google ID token or a visitor code; returns the session token
+- `auth_class_code`, `auth_admin`, `auth_code`, `auth_google` [system only]: the sign-in methods above; each returns the session token
+- `auth_config` [system only]: which sign-in methods are on (and the Google client when Google is enabled); never any server secret
 - `account_list`, `account_set` [admin]
 - `access_code_issue`, `access_code_list`, `access_code_revoke` [admin, professor]: visitor codes (6 hex, one lab, expiring, limited uses)
 - `consent_get`, `consent_accept` [admin, professor, student]: per-person acceptance of the versioned privacy notice

@@ -6,12 +6,13 @@ import type { ElectronClassRow } from "../../types/electron";
 import { ClassEditor } from "./attendance/ClassEditor";
 import { RosterImporter } from "./attendance/RosterImporter";
 import { ClassRecords } from "./attendance/ClassRecords";
+import { ClassCodes } from "./attendance/ClassCodes";
 import { ADMIN_FONT_MONO, ADMIN_FONT_SANS, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "./admin/adminUiTokens";
 
 const MONO = ADMIN_FONT_MONO;
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-type Mode = { kind: "list" } | { kind: "edit"; cls: ElectronClassRow | null } | { kind: "roster"; cls: ElectronClassRow } | { kind: "records"; cls: ElectronClassRow };
+type Mode = { kind: "list" } | { kind: "edit"; cls: ElectronClassRow | null } | { kind: "roster"; cls: ElectronClassRow } | { kind: "records"; cls: ElectronClassRow } | { kind: "codes"; cls: ElectronClassRow };
 
 /**
  * Admin view of every class: create sections for any professor, import
@@ -110,6 +111,15 @@ export function AdminClassesPanel() {
         />
       )}
 
+      {mode.kind === "codes" && (
+        <div className="space-y-3">
+          <p className="text-[#8fa6c4]" style={{ fontFamily: MONO, fontSize: "11px" }}>
+            Give the professor the <strong>faculty code</strong> privately. The professor shows the <strong>student code</strong> to the class.
+          </p>
+          <ClassCodes cls={mode.cls} onChanged={() => void load()} />
+        </div>
+      )}
+
       {mode.kind === "records" && <ClassRecords cls={mode.cls} />}
 
       {mode.kind === "list" && (
@@ -134,6 +144,7 @@ export function AdminClassesPanel() {
               <div className="flex gap-2">
                 {([
                   ["Edit", () => setMode({ kind: "edit", cls: c })],
+                  ["Codes", () => setMode({ kind: "codes", cls: c })],
                   ["Roster", () => setMode({ kind: "roster", cls: c })],
                   ["Records", () => setMode({ kind: "records", cls: c })],
                 ] as const).map(([label, fn]) => (
