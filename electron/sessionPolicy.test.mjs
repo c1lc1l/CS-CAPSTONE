@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { isExpired, idleDecision, gateState, STUDENT_IDLE_LIMIT_SEC, IDLE_WARNING_SEC, GATE_FAIL_OPEN_MS } = require(
+const { isExpired, shouldEndSession, END_BEFORE_EXPIRY_MS, idleDecision, idleLimitFor, gateState, STUDENT_IDLE_LIMIT_SEC, STAFF_IDLE_LIMIT_SEC, IDLE_WARNING_SEC, GATE_FAIL_OPEN_MS } = require(
   "../dist-electron/electron/auth/sessionPolicy.js",
 );
 const { parseMachineGuid } = require("../dist-electron/electron/enforcement/machineId.js");
@@ -33,6 +33,11 @@ test("a session is expired at and after its expiry, never before; no session is 
   assert.equal(isExpired({ expiresAt: 1000 }, 5000), true);
   assert.equal(isExpired(null, 5000), false);
   assert.equal(isExpired(undefined, 5000), false);
+  // The watchdog ends a session a minute before the token dies, so the check-out still has a valid token.
+  assert.equal(END_BEFORE_EXPIRY_MS, 60_000);
+  assert.equal(shouldEndSession({ expiresAt: 100_000 }, 100_000 - 60_001), false);
+  assert.equal(shouldEndSession({ expiresAt: 100_000 }, 100_000 - 60_000), true);
+  assert.equal(shouldEndSession(null, 100_000), false);
 });
 
 test("a student is warned, then signed out, as they sit idle", () => {
@@ -46,10 +51,25 @@ test("a student is warned, then signed out, as they sit idle", () => {
   assert.equal(d(limit * 3), "logout");
 });
 
-test("staff are never signed out for being idle", () => {
+test("staff on an unassigned PC (office, instructor desk) are not signed out for being idle", () => {
   for (const role of ["admin", "professor"]) {
     assert.equal(idleDecision({ role, idleSec: 99_999, examActive: false }), "ok", role);
+    assert.equal(idleDecision({ role, idleSec: 99_999, examActive: false, managedPc: false }), "ok", role);
   }
+});
+
+test("staff left idle on an assigned lab PC are signed out after an hour, so the next student cannot inherit them", () => {
+  assert.equal(STAFF_IDLE_LIMIT_SEC, 3600);
+  for (const role of ["admin", "professor"]) {
+    const d = (idleSec) => idleDecision({ role, idleSec, examActive: false, managedPc: true });
+    assert.equal(d(STUDENT_IDLE_LIMIT_SEC), "ok", `${role}: the student limit does not apply`);
+    assert.equal(d(STAFF_IDLE_LIMIT_SEC - IDLE_WARNING_SEC), "warn", role);
+    assert.equal(d(STAFF_IDLE_LIMIT_SEC), "logout", role);
+    assert.equal(idleLimitFor(role), STAFF_IDLE_LIMIT_SEC);
+  }
+  assert.equal(idleLimitFor("student"), STUDENT_IDLE_LIMIT_SEC);
+  // Students are timed out on any PC.
+  assert.equal(idleDecision({ role: "student", idleSec: STUDENT_IDLE_LIMIT_SEC, examActive: false, managedPc: false }), "logout");
 });
 
 test("no idle sign-out while an exam is running on this PC", () => {

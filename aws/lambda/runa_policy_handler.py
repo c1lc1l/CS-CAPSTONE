@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import time
@@ -70,6 +71,7 @@ OP_ROLES = {
     "station_list": ("admin",),
     "station_set": ("admin",),
     "station_clear": ("admin",),
+    "station_delete": ("admin",),
     "policy_adoption_list": ALL,
     "policy_adoption_set": ("admin",),
     "schema_status": ("admin",),
@@ -209,16 +211,43 @@ def _headers(prefer: str | None = None):
     return h
 
 
+# --- BEGIN RUNA HTTP (identical in every data handler; verified by test_lambdas.py) ---
+# One HTTPS connection per host is kept open across warm invocations, so each database call does not
+# pay for a new TLS handshake. Shorter calls mean fewer Lambda executions running at once, which
+# matters on an account limited to a few concurrent executions.
+_CONNECTIONS = {}
+
+
 def _http_json(method: str, url: str, payload=None, headers=None):
+    parts = parse.urlsplit(url)
+    path = parts.path + ("?" + parts.query if parts.query else "")
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    req = request.Request(url, data=data, method=method.upper(), headers=headers or {})
-    try:
-        with request.urlopen(req, timeout=20) as r:
-            raw = r.read().decode("utf-8") if r.length != 0 else ""
-            return json.loads(raw) if raw else None
-    except error.HTTPError as e:
-        detail = e.read().decode("utf-8", errors="ignore")
-        raise RuntimeError(f"supabase_http_{e.code}: {detail[:360]}")
+    hdrs = dict(headers or {})
+    if data is not None:
+        hdrs.setdefault("Content-Type", "application/json")
+    for attempt in range(2):
+        conn = _CONNECTIONS.get(parts.netloc)
+        reused = conn is not None
+        if conn is None:
+            conn = http.client.HTTPSConnection(parts.netloc, timeout=20)
+            _CONNECTIONS[parts.netloc] = conn
+        try:
+            conn.request(method.upper(), path, body=data, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="ignore")
+        except (http.client.HTTPException, OSError):
+            conn.close()
+            _CONNECTIONS.pop(parts.netloc, None)
+            # A kept-alive connection the server has since closed fails before the request is
+            # processed, so one retry on a fresh connection is safe. A fresh connection failing is real.
+            if reused and attempt == 0:
+                continue
+            raise
+        if resp.status >= 400:
+            raise RuntimeError(f"supabase_http_{resp.status}: {raw[:360]}")
+        return json.loads(raw) if raw else None
+    return None
+# --- END RUNA HTTP ---
 
 
 def _parse_event_body(event):
@@ -501,6 +530,9 @@ def _issue_session(email, role, name, hours, now=None):
         "token": token,
         "user": {"email": email, "role": role, "displayName": name},
         "expiresAt": exp * 1000,
+        # The desktop uses this, counted from when it receives the answer, so a PC whose clock is wrong
+        # still ends the session on time.
+        "expiresInMs": (exp - now) * 1000,
     }
 
 
@@ -552,17 +584,31 @@ def _op_auth_google(body):
 
 
 def _op_auth_code(body, ip=""):
-    """Redeems a staff-issued visitor code on a PC in the code's lab; returns a short guest session."""
+    """
+    Redeems a staff-issued lab code on a PC in the code's lab.
+
+    Without an `identity` it is a visitor: a short guest session. With a @pcu.edu.ph `identity` it is
+    open-lab use outside class hours: a student session under that address (self-asserted, like the
+    class codes), recorded as a walk-in. Either way the code's lab, expiry and use limit apply.
+    """
     if not RUNA_TOKEN_SECRET:
         return {"ok": False, "error": "server_not_configured"}
     code = str(body.get("code") or "").strip().upper()
     comlab = str(body.get("comlabId") or "").strip()
-    buckets = _attempt_buckets(ip)
+    identity = str(body.get("identity") or "").strip().lower()[:120]
+    buckets = _attempt_buckets(ip, *([(f"id:{identity}", FAIL_LIMIT_ID)] if identity else []))
     if _throttled(buckets):
         return {"ok": False, "error": "too_many_attempts"}
     if not re.fullmatch(r"[0-9A-F]{6}", code):
         _record_failure(buckets)
         return {"ok": False, "error": "invalid_code"}
+    # Checked before a use is spent, so a typo does not burn one of the code's uses.
+    if identity:
+        if not re.fullmatch(r"[a-z0-9._%+\-]+@" + re.escape(ALLOWED_DOMAIN), identity):
+            return {"ok": False, "error": "wrong_domain"}
+        account = _account_row(identity)
+        if account and not account.get("active", True):
+            return {"ok": False, "error": "account_disabled"}
     for _attempt in range(2):
         q = parse.urlencode({"select": "*", "code": f"eq.{code}", "limit": "1"})
         rows = _http_json("GET", f"{SUPABASE_URL}/rest/v1/{CODE_TABLE}?{q}", headers=_headers()) or []
@@ -588,6 +634,11 @@ def _op_auth_code(body, ip=""):
         if claimed:
             now = time.time()
             hours = min(GUEST_TOKEN_HOURS, max(0.0, (expires - now) / 3600.0))
+            if identity:
+                name = str(body.get("name") or "").strip()[:80] or identity.split("@")[0]
+                resp = _issue_session(identity, "student", name, hours, now)
+                resp["openLab"] = True
+                return resp
             return _issue_session(f"guest-{code}-{used + 1}@runa.access", "student", "Visitor", hours, now)
     return {"ok": False, "error": "code_busy"}
 
@@ -852,11 +903,13 @@ def _op_account_set(body, ctx):
     payload = {
         "email": email,
         "role": role,
-        "display_name": str(body.get("displayName") or "").strip()[:120],
         "active": bool(body.get("active", True)),
         "created_by": ctx["user"],
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
+    # Only overwrite the name when one is given, so changing a role or the on/off switch keeps it.
+    if body.get("displayName") is not None:
+        payload["display_name"] = str(body.get("displayName") or "").strip()[:120]
     _http_json(
         "POST", f"{SUPABASE_URL}/rest/v1/{ACCOUNT_TABLE}", payload=payload, headers=_headers("resolution=merge-duplicates,return=minimal")
     )
@@ -1127,6 +1180,17 @@ def _op_station_settings_set(body):
     return {"ok": True, "station": _normalize_station_row(updated[0])}
 
 
+def _op_station_delete(body):
+    """Forgets a machine entirely (a retired, re-imaged or test PC). It registers again if Runa runs on it."""
+    host = _clean_hostname(body.get("hostname"))
+    if not host:
+        return {"ok": False, "error": "hostname required"}
+    gone = _http_json(
+        "DELETE", f"{SUPABASE_URL}/rest/v1/{STATION_TABLE}?hostname=eq.{parse.quote(host, safe='')}", headers=_headers("return=representation")
+    ) or []
+    return {"ok": True, "deleted": len(gone)}
+
+
 def _op_station_clear(body):
     """Release a machine's label (it stays registered, unassigned)."""
     host = _clean_hostname(body.get("hostname"))
@@ -1137,7 +1201,20 @@ def _op_station_clear(body):
     return {"ok": True}
 
 
+def _is_keepalive(event):
+    """
+    A scheduled EventBridge ping. Function URL requests always carry requestContext, so this path cannot
+    be reached from the internet; it only runs one tiny read so a free Supabase project is never paused
+    for inactivity.
+    """
+    return isinstance(event, dict) and event.get("source") == "aws.events" and "requestContext" not in event
+
+
 def lambda_handler(event, _context):
+    if _is_keepalive(event):
+        _ensure_config()
+        _http_json("GET", f"{SUPABASE_URL}/rest/v1/{TABLE}?select=domain&limit=1", headers=_headers())
+        return {"ok": True, "keepalive": True}
     method = event.get("requestContext", {}).get("http", {}).get("method", "")
     if method == "OPTIONS":
         return _resp(200, {"ok": True})
@@ -1169,6 +1246,8 @@ def lambda_handler(event, _context):
             result = _op_station_set(body, ctx)
         elif op == "station_clear":
             result = _op_station_clear(body)
+        elif op == "station_delete":
+            result = _op_station_delete(body)
         elif op == "policy_adoption_list":
             result = _op_adoption_list()
         elif op == "policy_adoption_set":

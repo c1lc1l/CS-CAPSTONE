@@ -77,6 +77,8 @@ export function createStudentRuntimeEnforcement(opts: {
   getBlockedDomains: () => Promise<string[]>;
   logStructured: LogStructuredAudit;
   notifyTray: (title: string, body: string) => void;
+  /** A new removable drive (or a new scan result) was seen; the main process decides whether IT reviews it. */
+  onUsbSignal?: (info: { roots: string[]; filesScanned: number; threats: Array<{ path: string; kind: string; detail: string }> }) => void;
 }): { stop: () => void; runOnce: () => Promise<void> } {
   const { pythonPort, getSession, getBlockedDomains, logStructured, notifyTray } = opts;
   const sidecarHeaders = opts.sidecarHeaders ?? {};
@@ -197,6 +199,7 @@ export function createStudentRuntimeEnforcement(opts: {
           if (threats.length) {
             notifyTray("RUNA USB scan", desc);
           }
+          opts.onUsbSignal?.({ roots, filesScanned: rep.filesScanned ?? 0, threats });
         }
       }
     }

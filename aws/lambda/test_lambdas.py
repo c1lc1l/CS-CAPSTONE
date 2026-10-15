@@ -68,14 +68,14 @@ class Recorder:
         return [c for c in self.calls if c[0] in ("POST", "PATCH", "DELETE")]
 
 
-def mint(role, user, exp=None, secret=SECRET, name="Test User"):
+def mint(role, user, exp=None, secret=SECRET, name="Test User", iat=None):
     """A session token built independently of the handlers' own code, as the desktop would receive one."""
     import base64
     import hashlib
     import hmac as _hmac
     import time
 
-    claims = {"sub": user, "role": role, "name": name, "iat": int(time.time()), "exp": exp if exp is not None else int(time.time()) + 3600}
+    claims = {"sub": user, "role": role, "name": name, "iat": int(iat if iat is not None else time.time()), "exp": exp if exp is not None else int(time.time()) + 3600}
     body = base64.urlsafe_b64encode(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode()).rstrip(b"=").decode()
     sig = _hmac.new(secret.encode(), f"v1.{body}".encode(), hashlib.sha256).digest()
     return f"v1.{body}." + base64.urlsafe_b64encode(sig).rstrip(b"=").decode()
@@ -230,6 +230,40 @@ class AuditTests(unittest.TestCase):
         self.assertIn("event_type=not.in.%28presence_heartbeat%29", url)
         self.assertNotIn("or%3D", url)
         self.assertNotIn("Bad", url)
+
+    def test_a_replayed_check_in_is_not_inserted_twice(self):
+        def responder(method, url, payload):
+            if method == "GET" and "time_in=eq." in url:
+                return [{"id": 41}]
+            return []
+        rec = Recorder(responder)
+        status, body = call(self.mod, rec, {"op": "attendance_check_in", "studentEmail": "a@pcu.edu.ph", "comlabId": "08", "timeIn": "2026-10-14T10:00:00.000Z"}, role="system", user="")
+        self.assertEqual((status, body.get("duplicate")), (200, True))
+        self.assertEqual(rec.writes(), [], "the existing row is neither closed nor copied")
+        rec = Recorder(lambda m, u, p: [])
+        call(self.mod, rec, {"op": "attendance_check_in", "studentEmail": "a@pcu.edu.ph", "comlabId": "08", "timeIn": "2026-10-14T10:05:00.000Z"}, role="system", user="")
+        self.assertTrue([c for c in rec.writes() if c[0] == "POST"], "a new time-in is a new check-in")
+
+    def test_a_replayed_check_out_closes_only_its_own_session_at_the_real_time(self):
+        rec = Recorder(lambda m, u, p: [])
+        call(self.mod, rec, {"op": "attendance_check_out", "studentEmail": "a@pcu.edu.ph", "comlabId": "08",
+                             "timeIn": "2026-10-14T01:00:00Z", "timeOut": "2026-10-14T03:00:00Z"}, role="system", user="")
+        method, url, payload = rec.writes()[0]
+        self.assertEqual(method, "PATCH")
+        self.assertIn("time_in=eq.2026-10-14T01%3A00%3A00%2B00%3A00", url)
+        self.assertEqual(payload["time_out"], "2026-10-14T03:00:00+00:00")
+
+    def test_a_check_out_time_in_the_future_is_not_trusted(self):
+        rec = Recorder(lambda m, u, p: [])
+        call(self.mod, rec, {"op": "attendance_check_out", "studentEmail": "a@pcu.edu.ph", "comlabId": "08", "timeOut": "2099-01-01T00:00:00Z"}, role="system", user="")
+        self.assertLess(rec.writes()[0][2]["time_out"], "2099")
+
+    def test_the_machine_can_check_a_student_out_after_their_token_died(self):
+        # The desktop does this when a PC slept past a session's expiry (main.ts endSession).
+        rec = Recorder(lambda m, u, p: [])
+        status, body = call(self.mod, rec, {"op": "attendance_check_out", "studentEmail": "a@pcu.edu.ph", "comlabId": "08"}, role="system", user="")
+        self.assertEqual(status, 200)
+        self.assertTrue([c for c in rec.writes() if c[0] == "PATCH" and "lab_attendance_sessions" in c[1]], "the open row is closed")
 
     def test_student_cannot_forge_staff_audit_rows(self):
         rec = Recorder()
@@ -1626,6 +1660,65 @@ class ClassCodeSignInTests(unittest.TestCase):
         res = self.mod.lambda_handler(ev, None)
         self.assertEqual(json.loads(res["body"])["error"], "too_many_attempts")
 
+    # --- accounts ---
+
+    def test_changing_a_role_or_the_switch_keeps_the_stored_name(self):
+        rec = Recorder()
+        status, body = call(self.mod, rec, {"op": "account_set", "email": "it@pcu.edu.ph", "role": "admin", "active": False}, role="admin", user="boss@pcu.edu.ph")
+        self.assertEqual(status, 200)
+        self.assertNotIn("display_name", rec.writes()[0][2])
+        rec = Recorder()
+        call(self.mod, rec, {"op": "account_set", "email": "it@pcu.edu.ph", "role": "admin", "displayName": "IT Office"}, role="admin", user="boss@pcu.edu.ph")
+        self.assertEqual(rec.writes()[0][2]["display_name"], "IT Office")
+
+    # --- open-lab use with a lab code ---
+
+    def lab_code(self, body, accounts=None):
+        from datetime import timedelta as _td
+        row = {"code": "ABC123", "comlab_id": "08", "expires_at": (datetime.now(timezone.utc) + _td(hours=3)).isoformat(), "max_uses": 30, "used_count": 2}
+
+        def responder(method, url, payload):
+            if method == "GET" and "/auth_failures?" in url:
+                return []
+            if method == "GET" and "/access_codes?" in url:
+                return [row]
+            if method == "GET" and "/accounts?" in url:
+                return accounts or []
+            if method == "PATCH" and "/access_codes?" in url:
+                return [{**row, "used_count": 3}]
+            return None
+
+        rec = Recorder(responder)
+        self.mod._http_json = rec
+        ev = event({"op": "auth_code", "code": "ABC123", "comlabId": "08", **body}, role="system", user="")
+        ev["requestContext"]["http"]["sourceIp"] = "1.2.3.4"
+        res = self.mod.lambda_handler(ev, None)
+        return json.loads(res["body"]), rec
+
+    def spent(self, rec):
+        return [c for c in rec.writes() if c[0] == "PATCH" and "/access_codes?" in c[1]]
+
+    def test_a_student_email_with_a_lab_code_gives_an_open_lab_student_session(self):
+        body, rec = self.lab_code({"identity": "Ana@PCU.edu.ph", "name": "Ana Cruz"})
+        self.assertTrue(body["ok"], body)
+        self.assertEqual((body["user"]["email"], body["user"]["role"], body["user"]["displayName"], body["openLab"]), ("ana@pcu.edu.ph", "student", "Ana Cruz", True))
+        self.assertEqual(len(self.spent(rec)), 1)
+        c = json.loads(__import__("base64").urlsafe_b64decode(body["token"].split(".")[1] + "=="))
+        self.assertLessEqual(c["exp"] - c["iat"], 4 * 3600)
+
+    def test_without_an_email_the_lab_code_still_gives_a_visitor_session(self):
+        body, _ = self.lab_code({})
+        self.assertTrue(body["user"]["email"].startswith("guest-"))
+        self.assertNotIn("openLab", body)
+
+    def test_an_outside_address_or_a_disabled_account_does_not_spend_a_use(self):
+        body, rec = self.lab_code({"identity": "ana@gmail.com"})
+        self.assertEqual(body["error"], "wrong_domain")
+        self.assertEqual(self.spent(rec), [])
+        body, rec = self.lab_code({"identity": "ana@pcu.edu.ph"}, accounts=[{"email": "ana@pcu.edu.ph", "role": "student", "active": False}])
+        self.assertEqual(body["error"], "account_disabled")
+        self.assertEqual(self.spent(rec), [])
+
     # --- administrator ---
 
     def admin(self, email, passphrase, accounts=None, failures=0, mod=None):
@@ -1788,6 +1881,262 @@ class MultiKeyTests(unittest.TestCase):
         mod = load("runa_audit_handler", RUNA_API_KEY=" , ,")
         res = mod.lambda_handler(event({"op": "list"}, role="admin", key=""), None)
         self.assertEqual(res["statusCode"], 500, "no usable key means the server is not configured")
+
+
+class AiTaskAuthTests(unittest.TestCase):
+    """The AI Lambda spends a paid Groq key, so it must refuse anyone without the shared key."""
+
+    def ask(self, mod, headers):
+        ev = {"requestContext": {"http": {"method": "POST"}}, "headers": headers, "body": json.dumps({"prompt": "hi"})}
+        res = mod.lambda_handler(ev, None)
+        return res["statusCode"], json.loads(res["body"])
+
+    def gate_passed(self, status, body):
+        # GROQ_API_KEY is blank in these tests, so a caller who gets past the gate hits that error instead.
+        return status == 500 and body.get("error") == "missing GROQ_API_KEY"
+
+    def test_with_no_key_configured_it_refuses_everyone(self):
+        mod = load("runa_ai_task_handler", RUNA_API_KEY="", DEMO_SHARED_TOKEN="", GROQ_API_KEY="")
+        status, body = self.ask(mod, {"x-runa-key": "anything"})
+        self.assertEqual((status, body["error"]), (500, "server_not_configured"))
+
+    def test_callers_without_the_key_are_refused(self):
+        mod = load("runa_ai_task_handler", RUNA_API_KEY="k1, k2", DEMO_SHARED_TOKEN="", GROQ_API_KEY="")
+        for headers in ({}, {"x-runa-key": "nope"}, {"x-api-key": "nope"}, {"x-runa-key": "k1, k2"}, {"x-runa-key": ""}):
+            status, body = self.ask(mod, headers)
+            self.assertEqual((status, body["error"]), (401, "unauthorized"), headers)
+
+    def test_any_listed_key_gets_through_in_any_header_case(self):
+        mod = load("runa_ai_task_handler", RUNA_API_KEY="k1, k2", DEMO_SHARED_TOKEN="", GROQ_API_KEY="")
+        for headers in ({"x-runa-key": "k1"}, {"X-Runa-Key": "k2"}):
+            self.assertTrue(self.gate_passed(*self.ask(mod, headers)), headers)
+
+    def test_the_older_demo_token_still_works_when_set(self):
+        mod = load("runa_ai_task_handler", RUNA_API_KEY="", DEMO_SHARED_TOKEN="demo", GROQ_API_KEY="")
+        self.assertTrue(self.gate_passed(*self.ask(mod, {"x-api-key": "demo"})))
+        self.assertEqual(self.ask(mod, {})[0], 401)
+
+    def test_the_sidecar_sends_the_key_and_reads_its_url_from_the_environment(self):
+        src = (ROOT / "python-service" / "service.py").read_text(encoding="utf-8")
+        self.assertIn('headers["x-runa-key"] = RUNA_API_KEY', src)
+        self.assertIn('os.environ.get("AI_LAMBDA_URL")', src)
+
+
+class AuditPagingAndLateInsertTests(unittest.TestCase):
+    """Reading audit history in time pages, and uploading rows a PC recorded while offline."""
+
+    def setUp(self):
+        self.mod = load("runa_audit_handler")
+
+    def test_list_takes_time_bounds_for_paging(self):
+        rec = Recorder(lambda m, u, p: [])
+        call(self.mod, rec, {"op": "list", "since": "2026-10-01T00:00:00Z", "before": "2026-10-02T00:00:00+00:00"}, role="admin")
+        url = rec.calls[0][1]
+        self.assertIn("and=%28created_at.gte.2026-10-01T00%3A00%3A00%2B00%3A00%2Ccreated_at.lte.2026-10-02T00%3A00%3A00%2B00%3A00%29", url)
+        rec = Recorder(lambda m, u, p: [])
+        call(self.mod, rec, {"op": "list", "before": 1760000000000}, role="admin")
+        self.assertIn("created_at=lte.2025-10-09", rec.calls[0][1])
+
+    def test_bad_time_bounds_are_ignored_not_passed_through(self):
+        rec = Recorder(lambda m, u, p: [])
+        call(self.mod, rec, {"op": "list", "since": "yesterday),or=(x", "before": "nope"}, role="admin")
+        self.assertNotIn("created_at.gte", rec.calls[0][1])
+        self.assertNotIn("created_at=", rec.calls[0][1])
+        self.assertNotIn("or%3D", rec.calls[0][1])
+
+    def test_risk_rows_can_be_limited_to_recent_time(self):
+        rec = Recorder(lambda m, u, p: [])
+        call(self.mod, rec, {"op": "audit_for_users", "emails": ["a@pcu.edu.ph"], "since": "2026-10-15T00:00:00Z"}, role="admin")
+        self.assertIn("created_at=gte.2026-10-15", rec.calls[0][1])
+
+    def late(self, row, token):
+        rec = Recorder()
+        status, body = call(self.mod, rec, {"op": "insert_late", "row": row, "token": token}, role="system", user="")
+        return status, body, [c for c in rec.writes() if c[0] == "POST"]
+
+    def row(self, at_s, actor="ana@pcu.edu.ph", role="student"):
+        return {"eventType": "usb_inserted", "actorUserId": actor, "actorRole": role, "detail": "{}", "createdAt": int(at_s * 1000)}
+
+    def test_a_row_written_while_the_session_was_valid_is_accepted_after_it_expired(self):
+        import time as _t
+        now = _t.time()
+        tok = mint("student", "ana@pcu.edu.ph", iat=int(now - 7200), exp=int(now - 600))  # a 2-hour session that ended 10 minutes ago
+        status, body, posts = self.late(self.row(now - 1800), tok)  # row written half an hour ago
+        self.assertEqual((status, body.get("ok")), (200, True), body)
+        self.assertEqual(len(posts), 1)
+
+    def test_a_row_dated_after_the_session_ended_is_refused(self):
+        import time as _t
+        now = _t.time()
+        tok = mint("student", "ana@pcu.edu.ph", iat=int(now - 7200), exp=int(now - 600))
+        status, body, posts = self.late(self.row(now - 60), tok)
+        self.assertEqual(status, 403)
+        self.assertEqual(posts, [])
+
+    def test_a_forged_token_or_someone_elses_row_is_refused(self):
+        import time as _t
+        now = _t.time()
+        forged = mint("student", "ana@pcu.edu.ph", exp=int(now + 600), secret="not-the-secret")
+        self.assertEqual(self.late(self.row(now - 60), forged)[0], 403)
+        tok = mint("student", "ana@pcu.edu.ph", exp=int(now + 600))
+        self.assertEqual(self.late(self.row(now - 60, actor="ben@pcu.edu.ph"), tok)[0], 403, "a student cannot upload rows for another student")
+        self.assertEqual(self.late(self.row(now - 60, role="admin"), tok)[0], 403, "or rows claiming a staff role")
+
+    def test_very_old_or_future_rows_are_refused(self):
+        import time as _t
+        now = _t.time()
+        # A token whose lifetime covers both rows, so only the age limit can refuse them.
+        tok = mint("student", "ana@pcu.edu.ph", iat=int(now - 20 * 86400), exp=int(now + 86400))
+        self.assertEqual(self.late(self.row(now - 15 * 86400), tok)[0], 403)
+        self.assertEqual(self.late(self.row(now + 3600), tok)[0], 403)
+        self.assertEqual(self.late(self.row(now - 13 * 86400), tok)[0], 200, "inside the limit it is accepted")
+
+    def test_a_row_from_before_the_session_started_is_refused(self):
+        import time as _t
+        now = _t.time()
+        tok = mint("student", "ana@pcu.edu.ph", exp=int(now + 600))  # minted (iat) just now
+        self.assertEqual(self.late(self.row(now - 7200), tok)[0], 403)
+
+    def test_only_the_machine_role_may_call_it(self):
+        import time as _t
+        tok = mint("student", "ana@pcu.edu.ph")
+        status, _ = call(self.mod, Recorder(), {"op": "insert_late", "row": self.row(_t.time()), "token": tok}, role="student", user="ana@pcu.edu.ph")
+        self.assertEqual(status, 403)
+
+
+class TransportAndOpsTests(unittest.TestCase):
+    """The shared HTTPS transport, the keep-alive ping, forgetting a machine, relative expiry, AI busy."""
+
+    def test_the_http_transport_is_identical_in_every_data_handler(self):
+        blocks = []
+        for name in ("runa_audit_handler", "runa_policy_handler", "runa_approvals_handler"):
+            text = (HERE / f"{name}.py").read_text(encoding="utf-8")
+            m = re.search(r"# --- BEGIN RUNA HTTP.*?# --- END RUNA HTTP ---", text, re.S)
+            self.assertIsNotNone(m, name)
+            blocks.append(m.group(0))
+        self.assertEqual(len(set(blocks)), 1, "HTTP transports have drifted apart")
+
+    def fake_connections(self, mod, script):
+        """script: list of ('ok', status, body) or ('fail',) consumed per request; returns the list of connections made."""
+        made = []
+
+        class Resp:
+            def __init__(self, status, body):
+                self.status, self._b = status, body
+
+            def read(self):
+                return self._b.encode()
+
+        class Conn:
+            def __init__(self, host, timeout=None):
+                self.host, self.closed, self.requests = host, False, []
+                made.append(self)
+
+            def request(self, method, path, body=None, headers=None):
+                step = script.pop(0)
+                self.requests.append((method, path))
+                self._next = step
+
+            def getresponse(self):
+                step = self._next
+                if step[0] == "fail":
+                    raise ConnectionResetError("closed by peer")
+                return Resp(step[1], step[2])
+
+            def close(self):
+                self.closed = True
+
+        mod._CONNECTIONS.clear()
+        mod.http.client.HTTPSConnection = Conn
+        return made
+
+    def setUp(self):
+        import http.client as _hc
+        self._real = _hc.HTTPSConnection
+
+    def tearDown(self):
+        import http.client as _hc
+        _hc.HTTPSConnection = self._real
+
+    def test_one_connection_is_reused_across_calls(self):
+        mod = load("runa_audit_handler")
+        made = self.fake_connections(mod, [("ok", 200, "[1]"), ("ok", 200, "[2]"), ("ok", 200, "")])
+        self.assertEqual(mod._http_json("GET", "https://x.supabase.co/rest/v1/a?select=*"), [1])
+        self.assertEqual(mod._http_json("GET", "https://x.supabase.co/rest/v1/b"), [2])
+        self.assertIsNone(mod._http_json("POST", "https://x.supabase.co/rest/v1/c", payload={"k": 1}))
+        self.assertEqual(len(made), 1)
+        self.assertEqual(made[0].requests[0], ("GET", "/rest/v1/a?select=*"))
+
+    def test_a_kept_alive_connection_the_server_closed_is_retried_once_on_a_fresh_one(self):
+        mod = load("runa_policy_handler")
+        made = self.fake_connections(mod, [("ok", 200, "[]"), ("fail",), ("ok", 200, "[3]")])
+        mod._http_json("GET", "https://x.supabase.co/rest/v1/a")
+        self.assertEqual(mod._http_json("GET", "https://x.supabase.co/rest/v1/b"), [3])
+        self.assertEqual(len(made), 2)
+        self.assertTrue(made[0].closed)
+
+    def test_a_fresh_connection_failing_is_not_retried(self):
+        mod = load("runa_approvals_handler")
+        made = self.fake_connections(mod, [("fail",), ("ok", 200, "[9]")])
+        with self.assertRaises(OSError):
+            mod._http_json("GET", "https://x.supabase.co/rest/v1/a")
+        self.assertEqual(len(made), 1, "no silent second attempt")
+
+    def test_database_errors_keep_their_format(self):
+        mod = load("runa_policy_handler")
+        self.fake_connections(mod, [("ok", 404, '{"code":"PGRST205"}')])
+        with self.assertRaises(RuntimeError) as cm:
+            mod._http_json("GET", "https://x.supabase.co/rest/v1/missing")
+        self.assertIn("supabase_http_404", str(cm.exception))
+        self.assertIn("PGRST205", str(cm.exception))
+
+    def test_the_scheduled_keepalive_runs_one_read_without_credentials(self):
+        mod = load("runa_policy_handler")
+        rec = Recorder(lambda m, u, p: [])
+        mod._http_json = rec
+        res = mod.lambda_handler({"source": "aws.events", "detail-type": "Scheduled Event"}, None)
+        self.assertEqual(res, {"ok": True, "keepalive": True})
+        self.assertEqual(len(rec.calls), 1)
+        self.assertEqual(rec.calls[0][0], "GET")
+
+    def test_a_url_request_cannot_pose_as_the_keepalive(self):
+        mod = load("runa_policy_handler")
+        rec = Recorder()
+        mod._http_json = rec
+        ev = event({"op": "list_blocked_domains"}, key=None, role="system")
+        ev["source"] = "aws.events"
+        res = mod.lambda_handler(ev, None)
+        self.assertEqual(res["statusCode"], 401)
+        self.assertEqual(rec.calls, [])
+
+    def test_an_admin_can_forget_a_machine_and_no_one_else_can(self):
+        mod = load("runa_policy_handler")
+        rec = Recorder(lambda m, u, p: [{"hostname": "LAB-PC-07"}])
+        status, body = call(mod, rec, {"op": "station_delete", "hostname": "LAB-PC-07"}, role="admin")
+        self.assertEqual((status, body["deleted"]), (200, 1))
+        self.assertEqual(rec.calls[0][0], "DELETE")
+        self.assertIn("hostname=eq.LAB-PC-07", rec.calls[0][1])
+        for role in ("professor", "student", "system"):
+            status, _ = call(mod, Recorder(), {"op": "station_delete", "hostname": "LAB-PC-07"}, role=role, user="x@pcu.edu.ph")
+            self.assertEqual(status, 403, role)
+
+    def test_sessions_carry_a_relative_expiry(self):
+        mod = load("runa_policy_handler", RUNA_BOOTSTRAP_ADMINS="boss@pcu.edu.ph", RUNA_ADMIN_PASSPHRASE="pass phrase long enough")
+        mod._http_json = Recorder(lambda m, u, p: [])
+        res = mod.lambda_handler(event({"op": "auth_admin", "email": "boss@pcu.edu.ph", "passphrase": "pass phrase long enough"}, role="system", user=""), None)
+        body = json.loads(res["body"])
+        self.assertEqual(body["expiresInMs"], 10 * 3600 * 1000)
+
+    def test_an_ai_provider_rate_limit_is_reported_as_busy(self):
+        mod = load("runa_ai_task_handler", RUNA_API_KEY="k1", GROQ_API_KEY="g")
+        def boom(*a, **k):
+            raise RuntimeError("groq_http_429: rate limit reached")
+        mod.request.urlopen = boom
+        ev = {"requestContext": {"http": {"method": "POST"}}, "headers": {"x-runa-key": "k1"}, "body": json.dumps({"prompt": "hi", "useKnowledgeBase": False})}
+        res = mod.lambda_handler(ev, None)
+        body = json.loads(res["body"])
+        self.assertTrue(body.get("busy"), body)
+        self.assertIn("busy", body["response"])
 
 
 if __name__ == "__main__":

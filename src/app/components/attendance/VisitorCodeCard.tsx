@@ -60,9 +60,11 @@ export function VisitorCodeCard({ comlabId }: { comlabId: string }) {
   return (
     <div className={`${ADMIN_PANEL_CLASS} p-4 space-y-3`} style={ADMIN_PANEL_STYLE}>
       <div>
-        <p className="text-[#c5d5ea]" style={{ fontSize: "13px" }}>Visitor sign-in codes</p>
+        <p className="text-[#c5d5ea]" style={{ fontSize: "13px" }}>Lab codes (open lab and visitors)</p>
         <p className="text-[#4a6080]" style={{ fontFamily: MONO, fontSize: "10px" }}>
-          For guests who have no @pcu.edu.ph account. Each code works in this lab only, until it expires or is used up.
+          For using this lab outside class hours. A student enters the code with their @pcu.edu.ph email and is recorded
+          under their name (a walk-in); a guest leaves the email blank and gets a visitor session. Each code works in this
+          lab only, until it expires or is used up. For open-lab hours, set enough uses for everyone expected.
         </p>
       </div>
       <div className="flex flex-wrap items-end gap-2">

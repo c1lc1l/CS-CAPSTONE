@@ -61,6 +61,9 @@ const browserStubs: ElectronAPI = {
     set: async (args) => ({ ...args, setBy: "browser-stub", setAt: new Date().toISOString() }),
     clear: async () => true,
   },
+  clock: {
+    status: async () => ({ offsetMs: 0, known: false }),
+  },
   power: {
     idleSeconds: async () => 0,
   },
@@ -127,6 +130,7 @@ const browserStubs: ElectronAPI = {
   audit: {
     log: async () => true,
     list: async () => [],
+    export: async (sinceDays: number) => ({ rows: [], complete: true, sinceDays }),
     verifyIntegrity: async () => ({
       ok: true,
       rowsChecked: 0,
@@ -137,10 +141,6 @@ const browserStubs: ElectronAPI = {
   },
   labStation: {
     get: async () => ({ comlabId: "08", workstationLabel: "PC-01", managed: false }),
-    set: async (payload) => ({
-      comlabId: String(payload.comlabId || "08").trim(),
-      workstationLabel: String(payload.workstationLabel || "PC-01").trim().slice(0, 64),
-    }),
   },
   station: {
     self: async () => "browser-stub",
@@ -159,6 +159,7 @@ const browserStubs: ElectronAPI = {
       guidChangedAt: 0,
     }),
     clear: async () => true,
+    forget: async () => true,
     setSettings: async (args) => ({
       hostname: args.hostname, comlabId: "08", workstationLabel: "PC-01", assignedBy: "", assignedAt: 0, lastSeenAt: Date.now(),
       autoStart: args.autoStart ?? false, kiosk: args.kiosk ?? false, lockUntilSignIn: args.lockUntilSignIn ?? false, machineGuid: "", guidChangedAt: 0,
@@ -199,6 +200,7 @@ const browserStubs: ElectronAPI = {
       tier: "low" as const,
       result: { ok: true, message: "Browser stub" },
     }),
+    listAll: async () => [],
     listPending: async () => [],
     listHistory: async () => [],
     approve: async (args) => ({

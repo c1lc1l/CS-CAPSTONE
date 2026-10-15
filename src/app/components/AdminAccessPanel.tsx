@@ -44,7 +44,7 @@ export function AdminAccessPanel() {
   const { pushToast } = useNotificationContext();
   const [accounts, setAccounts] = useState<ElectronAccount[]>([]);
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState<ElectronRole>("professor");
+  const [action, setAction] = useState<"admin" | "block">("admin");
   const [name, setName] = useState("");
   const [comlabId, setComlabId] = useState<string>(COMLAB_DEFINITIONS[0].id);
   const [subject, setSubject] = useState("");
@@ -81,7 +81,13 @@ export function AdminAccessPanel() {
       pushToast("Use the person's @pcu.edu.ph address.", "warn");
       return;
     }
-    await save({ email: addr, role, displayName: name.trim() || undefined, active: true });
+    const existing = accounts.find((a) => a.email === addr);
+    if (action === "admin") {
+      await save({ email: addr, role: "admin", displayName: name.trim() || undefined, active: true });
+    } else {
+      // Blocking keeps whatever role the person had; it only stops them signing in.
+      await save({ email: addr, role: existing?.role ?? "student", displayName: name.trim() || undefined, active: false });
+    }
     setEmail("");
     setName("");
   };
@@ -150,19 +156,18 @@ export function AdminAccessPanel() {
         <div className="flex flex-wrap items-end gap-2">
           <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@pcu.edu.ph" className="flex-1 min-w-[180px] rounded-sm border px-2 py-2" style={input} />
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Display name" className="flex-1 min-w-[140px] rounded-sm border px-2 py-2" style={input} />
-          <select value={role} onChange={(e) => setRole(e.target.value as ElectronRole)} className="rounded-sm border px-2 py-2" style={input}>
-            <option value="professor">Professor</option>
-            <option value="admin">Administrator</option>
-            <option value="student">Student</option>
+          <select value={action} onChange={(e) => setAction(e.target.value as "admin" | "block")} className="rounded-sm border px-2 py-2" style={input}>
+            <option value="admin">Make administrator</option>
+            <option value="block">Block from signing in</option>
           </select>
           <button type="button" disabled={busy} onClick={() => void add()} className="rounded-sm px-4 py-2 uppercase tracking-widest disabled:opacity-50" style={{ background: "#e8821a", color: "#0d1320", fontFamily: MONO, fontSize: "10px" }}>
-            Add / update
+            Save
           </button>
         </div>
         <table className="w-full text-left" style={{ fontFamily: MONO, fontSize: "11px" }}>
           <thead>
             <tr className="text-[#4a6080] uppercase tracking-widest" style={{ fontSize: "8px" }}>
-              {["Email", "Name", "Role", "Active"].map((h) => (
+              {["Email", "Name", "Role", "Can sign in"].map((h) => (
                 <th key={h} className="py-2 font-normal">{h}</th>
               ))}
             </tr>
@@ -179,17 +184,18 @@ export function AdminAccessPanel() {
                 </td>
                 <td className="py-2">{a.displayName}</td>
                 <td className="py-2">
-                  <select
-                    value={a.role}
-                    disabled={busy || a.bootstrap}
-                    onChange={(e) => void save({ email: a.email, role: e.target.value as ElectronRole })}
-                    className="rounded-sm border px-2 py-1"
-                    style={input}
-                  >
-                    <option value="professor">Professor</option>
-                    <option value="admin">Administrator</option>
-                    <option value="student">Student</option>
-                  </select>
+                  <span className="mr-2">{a.role === "admin" ? "Administrator" : a.role === "professor" ? "Professor (from a class)" : "Student"}</span>
+                  {!a.bootstrap && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void save({ email: a.email, role: a.role === "admin" ? "student" : "admin" })}
+                      className="rounded-sm border px-2 py-0.5 uppercase tracking-widest text-[#8fa6c4] disabled:opacity-40"
+                      style={{ borderColor: "#2a3a55", fontSize: "8px" }}
+                    >
+                      {a.role === "admin" ? "Remove admin" : "Make admin"}
+                    </button>
+                  )}
                 </td>
                 <td className="py-2">
                   <input
@@ -208,7 +214,7 @@ export function AdminAccessPanel() {
 
       <div className={`${ADMIN_PANEL_CLASS} p-4 space-y-3`} style={ADMIN_PANEL_STYLE}>
         <div className="flex items-center gap-2">
-          <p className="text-[#c5d5ea]" style={{ fontSize: "13px" }}>Visitor codes for</p>
+          <p className="text-[#c5d5ea]" style={{ fontSize: "13px" }}>Lab codes (open lab and visitors) for</p>
           <select value={comlabId} onChange={(e) => setComlabId(e.target.value)} className="rounded-sm border px-2 py-1" style={input}>
             {COMLAB_DEFINITIONS.map((c) => (
               <option key={c.id} value={c.id}>{c.label}</option>

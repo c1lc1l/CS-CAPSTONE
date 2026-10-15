@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useElectron } from "../ipc/useElectron";
 import type { ElectronPolicyAdoption } from "../../types/electron";
 import type { BehaviorId, PcuPolicyStatus } from "../constants/policyMapping";
+import { isPageHidden } from "../lib/visibility";
 
 export interface PolicyAdoptionState {
   byBehavior: Partial<Record<BehaviorId, ElectronPolicyAdoption>>;
@@ -25,7 +26,7 @@ export function usePolicyAdoption(): PolicyAdoptionState {
 
   useEffect(() => {
     void refresh();
-    const t = setInterval(() => void refresh(), 60_000);
+    const t = setInterval(() => { if (!isPageHidden()) void refresh(); }, 60_000);
     return () => clearInterval(t);
   }, [refresh]);
 

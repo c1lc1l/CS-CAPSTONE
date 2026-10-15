@@ -1,5 +1,7 @@
 # 5-Day Demo Sprint — PCU Lab Portal (RUNA)
 
+> **Historical record (September 2026).** These sprint notes describe the first demo build: demo accounts with passwords, `@runa.edu.ph` users, no classes or codes. The system has changed since. For how Runa works and is set up now, read [../README.md](../README.md), [../docs/DEPLOYMENT_CHECKLIST.md](../docs/DEPLOYMENT_CHECKLIST.md) and [../docs/FIELD_TEST_PROTOCOL.md](../docs/FIELD_TEST_PROTOCOL.md). `demo-script.md` is kept current for the defense demo.
+
 > **Goal:** Ship a runnable, demoable **desktop** build of the PCU Lab Portal in 5 calendar days, covering the core student + admin flows end-to-end.
 
 ---

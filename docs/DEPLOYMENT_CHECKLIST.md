@@ -7,6 +7,7 @@ How people sign in (prototype):
 - **Students** enter their **class code** and their student number (or @pcu.edu.ph email). The code works only on a PC in the class's lab, only while the class is in session, and the session ends shortly after the class does.
 - **Professors** enter the **faculty code** for their class. It is a different code from the student one.
 - **Administrators** enter their email (listed on the server) and the **administrator passphrase**.
+- **Outside class hours** (open lab), an administrator issues a **lab code** (ACCESS → Lab codes) for that lab with enough uses. Students enter it with their @pcu.edu.ph email and are recorded under their name as walk-ins; a guest leaves the email blank. Professors can issue lab codes only during their own class.
 - Google sign-in is built but switched off. It turns on by itself if `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are later set on the policy Lambda (after the university approves it); no PC changes are needed.
 
 Assumptions (tell us if any is wrong):
@@ -30,6 +31,23 @@ Any later schema change is a new numbered migration, with the bundle regenerated
 - [ ] `python scripts/package_lambdas.py`, then run the `aws lambda update-function-code` commands it prints.
 - [ ] Confirm the gate: a request with no key returns **401**; a request with only the key and `{"op":"account_list"}` returns **403** (the `curl` commands are in `aws/lambda/README.md`).
 - [ ] Put the three Function URLs in `electron/main.ts` `CLOUD_ENDPOINTS` (`approvals`, `audit`, `policy`) if they changed.
+- [ ] Give each function 256 MB of memory (more CPU, so each call finishes sooner; the cost difference is negligible).
+- [ ] Keep the daily keep-alive: an EventBridge rule `runa-supabase-keepalive` (`rate(1 day)`) invokes `runa_policy_handler`, which makes one small read. A free Supabase project is paused after 7 days without activity; this prevents it. Already set up in the Runa AWS account.
+
+### Lambda capacity (read this before the first full-class test)
+
+A new AWS account may run only **10 Lambda calls at the same time**, shared by every PC and every function. Check yours: AWS Console -> **Service Quotas** -> **AWS Lambda** -> **Concurrent executions** (quota code `L-B99A9384`).
+
+- [ ] Request an increase to **1000** there ("Request increase at account level"). It is free and usually approved within a day. CLI: `aws service-quotas request-service-quota-increase --service-code lambda --quota-code L-B99A9384 --desired-value 1000 --region ap-southeast-1`.
+
+If the request is refused or still pending on test day, Runa is built to fit inside 10:
+- each signed-in PC makes about 9 calls a minute in the background (exam mode every 15 s, approvals every 20 s, the blocklist at most once a minute, station settings every 2 minutes, all staggered so PCs that booted together do not call in step), plus about 4 a minute while a student keeps the Runa dashboard open rather than minimized;
+- dashboards stop polling while their window is minimized;
+- each call holds a slot for about 0.1 s (connection reuse to Supabase and 256 MB), so a 30-PC lab averages one or two slots;
+- a call refused for capacity (HTTP 429) is retried automatically after a short, randomised wait, which is safe because a refused call never ran;
+- attendance and audit rows recorded while the cloud is unreachable or busy are kept on the PC and uploaded later, so nothing is lost.
+
+What still competes for slots is the assistant: each question holds a slot for a few seconds while the AI answers. If a full class uses the assistant heavily at once on an account limited to 10, some calls will wait and retry. Fallback if that is ever a problem: run the same handlers on one small always-on server (no per-call concurrency limit) instead of Lambda.
 
 Nothing in this step is ever copied to a lab PC except the shared key (step 3).
 
@@ -55,7 +73,9 @@ What the built-in key does and does not protect: anyone with the exe can unpack 
 
 - [ ] **Clipboard history off** by policy (`AllowClipboardHistory = 0`), so exam mode cannot be bypassed with Win+V. Test it (scenario C5 in the field protocol).
 - [ ] **Private browsing off** by policy for Chrome (`IncognitoModeAvailability = 1`), Edge (`InPrivateModeAvailability = 1`) and Firefox (`DisablePrivateBrowsing`). Runa finds blocked sites by reading browser history files for Chrome, Edge, Brave and Firefox; a private window leaves no history, so without this policy it is a known gap.
-- [ ] The Windows account the students share should be a **standard user**, not an administrator, so they cannot stop Runa or edit its files.
+- [ ] The Windows account the students share should be a **standard user**, not an administrator, so they cannot stop Runa or edit its files. A student can still end Runa's processes in Task Manager; Runa restarts its protection service within seconds and records a `sidecar_stopped` event (high risk if a student was signed in), which shows in the admin feed.
+- [ ] **Network check on one lab PC before test day.** Start Runa there and confirm the sign-in screen does not say "Cannot reach the Runa server". Runa uses the Windows proxy settings and the Windows certificate store, so a school proxy or HTTPS inspection should work as it does for browsers; if it still cannot connect while a browser can, the firewall is blocking `*.lambda-url.ap-southeast-1.on.aws`.
+- [ ] **Clock check.** Lab PCs should keep Windows time sync on. If a PC's clock is more than 2 minutes off, Runa shows a red banner on that PC; sessions and exam timing are protected against a wrong clock, but attendance times shown on that PC are not.
 
 ## 6. Knowledge base (optional)
 
@@ -71,7 +91,9 @@ What the built-in key does and does not protect: anyone with the exe can unpack 
 - [ ] Professor starts a 5-minute exam mode: copy-paste stops on that lab's student PCs within ~15 s and returns when it ends. The exam summary shows the blocked attempts as counts.
 - [ ] A visitor code issued by the professor lets a guest in on that lab only.
 - [ ] Admin flags and locks one PC: only that PC locks, and **Approvals → History** shows "Done on <PC>" when the PC has run it.
-- [ ] A student left idle for 30 minutes is signed out (a warning shows 5 minutes before).
+- [ ] USB on a student PC: put the standard EICAR test file on a USB stick and insert it while a student is signed in. Within about 15 s the admin **MONITORING** timeline shows the PC and the threat, and **APPROVALS** has a quarantine request for that PC. Approve it: the drive is ejected on the student's PC and the timeline shows "USB drive ejected".
+- [ ] Close Runa from the tray (outside an exam) while a student is signed in, then start it again: it opens at the sign-in screen, not in the previous student's dashboard.
+- [ ] A student left idle for 30 minutes is signed out (a warning shows 5 minutes before). A professor or admin left idle on an assigned lab PC is signed out after 60 minutes; on an unassigned PC (an office machine) staff are not timed out.
 - [ ] Admin: Audit → Verify integrity reports intact.
 
 ## What this does not give you

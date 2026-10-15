@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useElectron } from "../../ipc/useElectron";
 import type { ElectronApprovalRequest } from "../../../types/electron";
 import { ADMIN_FONT_MONO, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "../admin/adminUiTokens";
+import { isPageHidden } from "../../lib/visibility";
 
 const MONO = ADMIN_FONT_MONO;
 const STATUS: Record<ElectronApprovalRequest["status"], { label: string; color: string }> = {
@@ -20,8 +21,8 @@ export function MyRequests({ userId, refreshKey }: { userId: string; refreshKey?
     let alive = true;
     const load = async () => {
       try {
-        const [pending, history] = await Promise.all([api.agent.listPending(), api.agent.listHistory(100)]);
-        const mine = [...pending, ...history]
+        const all = await api.agent.listAll();
+        const mine = all
           .filter((r) => r.requesterId.toLowerCase() === userId.toLowerCase())
           .sort((a, b) => b.createdAt - a.createdAt)
           .filter((r, i, all) => all.findIndex((x) => x.id === r.id) === i)
@@ -32,7 +33,7 @@ export function MyRequests({ userId, refreshKey }: { userId: string; refreshKey?
       }
     };
     if (userId) void load();
-    const t = setInterval(() => void load(), 30_000);
+    const t = setInterval(() => { if (!isPageHidden()) void load(); }, 30_000);
     return () => {
       alive = false;
       clearInterval(t);

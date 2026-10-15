@@ -309,8 +309,8 @@ export interface ElectronAPI {
     /** Opens Google sign-in in a private browser window and resolves when the person finishes (or gives up). */
     googleLogin(): Promise<ElectronLoginResult>;
     cancel(): Promise<boolean>;
-    /** A visitor with a staff-issued code. */
-    codeLogin(code: string): Promise<ElectronLoginResult>;
+    /** A staff-issued lab code. With a @pcu.edu.ph address it is open-lab use under that name; without, a visitor. */
+    codeLogin(code: string, identity?: string, name?: string): Promise<ElectronLoginResult>;
     /** Which sign-in methods the server offers (the PC needs no settings of its own). */
     config(): Promise<{ classCode: boolean; adminSignIn: boolean; google: boolean; reachable: boolean }>;
     /** A class's student code (with a student number or @pcu.edu.ph email) or its faculty code. */
@@ -351,6 +351,10 @@ export interface ElectronAPI {
   power: {
     /** Seconds since the last keyboard or mouse input anywhere in Windows. */
     idleSeconds(): Promise<number>;
+  };
+  clock: {
+    /** Server clock minus this PC's clock, once the cloud has answered at least once. */
+    status(): Promise<{ offsetMs: number; known: boolean }>;
   };
   settings: {
     get(): Promise<ElectronSettings>;
@@ -434,20 +438,21 @@ export interface ElectronAPI {
     }): Promise<boolean>;
     /** `excludeTypes` leaves out frequent event types (e.g. presence_heartbeat) so notable rows are not pushed past the limit. */
     list(limit?: number, opts?: { excludeTypes?: string[] }): Promise<ElectronAuditRow[]>;
+    /** Every audit row of the last N days (1-60), paged past the per-call limit. Admin only. */
+    export(sinceDays: number): Promise<{ rows: ElectronAuditRow[]; complete: boolean; sinceDays: number }>;
     verifyIntegrity(): Promise<ElectronAuditChainReport>;
   };
   labStation: {
+    /** This PC's designation. Read-only here: administrators assign PCs in STATIONS. */
     get(): Promise<{ comlabId: string; workstationLabel: string; managed: boolean }>;
-    set(payload: { comlabId: string; workstationLabel: string }): Promise<{
-      comlabId: string;
-      workstationLabel: string;
-    }>;
   };
   station: {
     self(): Promise<string>;
     list(): Promise<ElectronStationRecord[]>;
     set(args: { hostname: string; comlabId: string; workstationLabel: string }): Promise<ElectronStationRecord>;
     clear(hostname: string): Promise<boolean>;
+    /** Removes a machine from the list entirely (it registers again if Runa runs on it). */
+    forget(hostname: string): Promise<boolean>;
     setSettings(args: {
       hostname: string;
       autoStart?: boolean;
@@ -508,6 +513,8 @@ export interface ElectronAPI {
       requesterRole: ElectronRole;
       evidence?: ElectronApprovalEvidence;
     }): Promise<ElectronProposeResult>;
+    /** Every request this person may see (pending and decided), from one cloud read. */
+    listAll(): Promise<ElectronApprovalRequest[]>;
     listPending(): Promise<ElectronApprovalRequest[]>;
     listHistory(limit?: number): Promise<ElectronApprovalRequest[]>;
     approve(args: {

@@ -8,6 +8,7 @@
 
 import path from "path";
 import fs from "fs";
+import { createHash } from "crypto";
 import type { App } from "electron";
 
 /** Folder name beside `Runa.exe` (or under userData in dev). */
@@ -40,6 +41,35 @@ export function getRunaVaultRoot(application: App): string {
   return cachedVaultRoot;
 }
 
+/**
+ * Who is signed in, so each person gets their own folder under Runa_Folder. Lab PCs are shared and not
+ * reset between students: without this, a student could list, read or delete the previous student's
+ * files through the assistant. Set on sign-in, cleared on sign-out.
+ */
+let vaultUser: string | null = null;
+
+export function setVaultUser(userId: string | null): void {
+  const v = (userId ?? "").trim().toLowerCase();
+  vaultUser = v || null;
+}
+
+/** Readable and collision-free folder name for one person: the address's name part plus a short hash. */
+export function userVaultFolder(userId: string): string {
+  const id = userId.trim().toLowerCase();
+  const local = (id.split("@")[0] || "user").replace(/[^a-z0-9._-]+/g, "_").slice(0, 40) || "user";
+  const tag = createHash("sha256").update(id).digest("hex").slice(0, 8);
+  return `${local}-${tag}`;
+}
+
+/** The signed-in person's own folder, created on first use; null when nobody is signed in. */
+export function ensureUserVault(application: App): string | null {
+  if (!vaultUser) return null;
+  const root = path.join(ensureVaultExists(application), userVaultFolder(vaultUser));
+  fs.mkdirSync(root, { recursive: true });
+  return root;
+}
+
+/** The whole Runa_Folder on this PC (all people). Only for the administrator's terminal wipe. */
 export function ensureVaultExists(application: App): string {
   const root = getRunaVaultRoot(application);
   fs.mkdirSync(root, { recursive: true });
@@ -53,7 +83,8 @@ export function resolveUnderVault(
   application: App,
   relativePath: string,
 ): { ok: true; absolute: string; root: string } | { ok: false; error: string } {
-  const root = ensureVaultExists(application);
+  const root = ensureUserVault(application);
+  if (!root) return { ok: false, error: "Sign in to use your Runa_Folder." };
   const trimmed = String(relativePath ?? "").trim().replace(/\\/g, "/");
   if (!trimmed) {
     return { ok: true, absolute: root, root };

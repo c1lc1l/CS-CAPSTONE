@@ -58,10 +58,6 @@ const api = {
   labStation: {
     get: (): Promise<{ comlabId: string; workstationLabel: string; managed: boolean }> =>
       ipcRenderer.invoke("labStation:get"),
-    set: (payload: { comlabId: string; workstationLabel: string }): Promise<{
-      comlabId: string;
-      workstationLabel: string;
-    }> => ipcRenderer.invoke("labStation:set", payload),
   },
 
   station: {
@@ -70,6 +66,7 @@ const api = {
     set: (args: { hostname: string; comlabId: string; workstationLabel: string }): Promise<unknown> =>
       ipcRenderer.invoke("station:set", args),
     clear: (hostname: string): Promise<boolean> => ipcRenderer.invoke("station:clear", hostname),
+    forget: (hostname: string): Promise<boolean> => ipcRenderer.invoke("station:delete", hostname),
     setSettings: (args: { hostname: string; autoStart?: boolean; kiosk?: boolean; lockUntilSignIn?: boolean }): Promise<unknown> =>
       ipcRenderer.invoke("station:settings-set", args),
   },
@@ -77,7 +74,8 @@ const api = {
   auth: {
     googleLogin: (): Promise<unknown> => ipcRenderer.invoke("auth:google-login"),
     cancel: (): Promise<boolean> => ipcRenderer.invoke("auth:cancel"),
-    codeLogin: (code: string): Promise<unknown> => ipcRenderer.invoke("auth:code-login", code),
+    codeLogin: (code: string, identity?: string, name?: string): Promise<unknown> =>
+      ipcRenderer.invoke("auth:code-login", code, identity, name),
     config: (): Promise<unknown> => ipcRenderer.invoke("auth:config"),
     classLogin: (args: { code: string; identity?: string; name?: string }): Promise<unknown> => ipcRenderer.invoke("auth:class-code", args),
     adminLogin: (args: { email: string; passphrase: string }): Promise<unknown> => ipcRenderer.invoke("auth:admin-login", args),
@@ -117,6 +115,10 @@ const api = {
 
   power: {
     idleSeconds: (): Promise<number> => ipcRenderer.invoke("power:idle-seconds"),
+  },
+
+  clock: {
+    status: (): Promise<{ offsetMs: number; known: boolean }> => ipcRenderer.invoke("clock:status"),
   },
 
   attendance: {
@@ -288,6 +290,7 @@ const api = {
     }): Promise<boolean> => ipcRenderer.invoke("audit:log", args),
     list: (limit?: number, opts?: { excludeTypes?: string[] }): Promise<unknown[]> =>
       ipcRenderer.invoke("audit:list", limit, opts),
+    export: (sinceDays: number): Promise<unknown> => ipcRenderer.invoke("audit:export", sinceDays),
     verifyIntegrity: (): Promise<{
       ok: boolean;
       rowsChecked: number;
@@ -304,6 +307,7 @@ const api = {
       requesterRole: Role;
       evidence?: ApprovalEvidencePayload;
     }): Promise<unknown> => ipcRenderer.invoke("agent:propose", args),
+    listAll: (): Promise<unknown[]> => ipcRenderer.invoke("agent:list-all"),
     listPending: (): Promise<unknown[]> =>
       ipcRenderer.invoke("agent:list-pending"),
     listHistory: (limit?: number): Promise<unknown[]> =>

@@ -14,5 +14,5 @@
     "types": ["node", "electron"]
   },
   "include": ["electron/**/*.ts", "src/app/agentic/sessionFeatures.ts"],
-  "exclude": ["node_modules", "dist", "dist-electron", "electron/db.ts"]
+  "exclude": ["node_modules", "dist", "dist-electron"]
 }

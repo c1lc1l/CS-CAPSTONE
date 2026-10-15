@@ -4,6 +4,7 @@ import { useNotificationContext } from "../providers/NotificationProvider";
 import { COMLAB_DEFINITIONS } from "../data/comlabs";
 import type { ElectronStationRecord } from "../../types/electron";
 import { ADMIN_FONT_MONO, ADMIN_FONT_SANS, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "./admin/adminUiTokens";
+import { isPageHidden } from "../lib/visibility";
 
 const MONO = ADMIN_FONT_MONO;
 /** A machine that has not checked in for this long is shown as offline (it syncs every minute). */
@@ -49,7 +50,7 @@ export function AdminStationsPanel() {
   useEffect(() => {
     void api.station.self().then(setSelf).catch(() => setSelf(""));
     void load();
-    const t = setInterval(() => void load(), 30_000);
+    const t = setInterval(() => { if (!isPageHidden()) void load(); }, 30_000);
     return () => clearInterval(t);
   }, [api, load]);
 
@@ -90,6 +91,20 @@ export function AdminStationsPanel() {
       await load();
     } catch (e) {
       pushToast(e instanceof Error ? e.message : "Could not release the station.", "error");
+    } finally {
+      setBusyHost(null);
+    }
+  };
+
+  const forget = async (s: ElectronStationRecord) => {
+    if (!window.confirm(`Remove ${s.hostname} from this list? If Runa runs on it again it will reappear as unassigned.`)) return;
+    setBusyHost(s.hostname);
+    try {
+      await api.station.forget(s.hostname);
+      pushToast(`${s.hostname} removed from the list.`, "info");
+      await load();
+    } catch (e) {
+      pushToast(e instanceof Error ? e.message : "Could not remove the machine.", "error");
     } finally {
       setBusyHost(null);
     }
@@ -258,6 +273,18 @@ export function AdminStationsPanel() {
                             style={{ borderColor: "#2a3a55", fontSize: "9px" }}
                           >
                             Release
+                          </button>
+                        )}
+                        {(!assigned || !online) && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void forget(s)}
+                            className="rounded-sm border px-3 py-1.5 uppercase tracking-widest text-[#e05c6a] disabled:opacity-40"
+                            style={{ borderColor: "#e05c6a55", fontSize: "9px" }}
+                            title="For a retired or re-imaged PC, or a laptop that ran Runa once"
+                          >
+                            Forget
                           </button>
                         )}
                       </div>

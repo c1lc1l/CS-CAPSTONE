@@ -20,11 +20,11 @@ import {
   approveRequest,
   rejectRequest,
   requestInfo,
-  listPending,
-  listHistory,
+  listAll,
 } from "../../agentic/approvalQueue";
 import { RiskBadge } from "./RiskBadge";
 import { useNotificationContext } from "../../providers/NotificationProvider";
+import { isPageHidden } from "../../lib/visibility";
 
 const MONO = "'Share Tech Mono', monospace";
 const GROTESK = "'Exo 2', sans-serif";
@@ -51,14 +51,20 @@ export function ApprovalsQueue({ currentAdminId, onChange }: ApprovalsQueueProps
   const [infoModal, setInfoModal] = useState<InfoModalState>({ open: false, text: "" });
 
   const refresh = useCallback(async () => {
-    const [p, h] = await Promise.all([listPending(), listHistory(50)]);
+    // One cloud read for both lists.
+    const all = await listAll();
+    const p = all.filter((r) => r.status === "pending");
+    const h = all
+      .filter((r) => r.status !== "pending")
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 50);
     setPending(p);
     setHistory(h);
   }, []);
 
   useEffect(() => {
     refresh();
-    const t = setInterval(refresh, 5000);
+    const t = setInterval(() => { if (!isPageHidden()) void refresh(); }, 10_000);
     return () => clearInterval(t);
   }, [refresh]);
 

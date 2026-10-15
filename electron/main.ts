@@ -9,7 +9,9 @@ import {
   dialog,
   clipboard,
   powerMonitor,
+  net,
 } from "electron";
+import { createServer as createTcpServer } from "net";
 import path from "path";
 import os from "os";
 import { spawn, execFile, execFileSync, ChildProcess } from "child_process";
@@ -18,6 +20,8 @@ const Store = require("electron-store");
 import fsSync from "fs";
 import {
   ensureVaultExists,
+  ensureUserVault,
+  setVaultUser,
   resolveUnderVault,
   sessionRelativeFolder,
   MAX_TEXT_FILE_BYTES,
@@ -42,11 +46,14 @@ import {
   gateState,
   idleDecision,
   isExpired,
-  STUDENT_IDLE_LIMIT_SEC,
+  shouldEndSession,
+  idleLimitFor,
 } from "./auth/sessionPolicy";
 import { parseMachineGuid, MACHINE_GUID_KEY } from "./enforcement/machineId";
-import { buildCloudHeaders, isSessionRejected } from "./cloudAuth";
+import { buildCloudHeaders, clockOffsetFromDate, isSessionRejected, isThrottled, retryDelayMs, THROTTLE_RETRIES } from "./cloudAuth";
 import { applyPackagedConfig, parsePackagedConfig } from "./packagedConfig";
+import { enqueue, isPermanentRefusal, uploadPlan, type PendingUpload } from "./auditUpload";
+import { pageBackInTime } from "./auditPaging";
 import { SIDECAR_TOKEN, sidecarHeaders } from "./sidecarAuth";
 import { buildSessionRecord } from "../src/app/agentic/sessionFeatures";
 import {
@@ -289,6 +296,12 @@ interface StoreSchema {
   clipboardHistoryBackup: ClipboardHistoryBackup | null;
   /** Approval ids this machine has already executed from the shared queue, so none runs twice. */
   executedDispatchIds: string[];
+  /** Audit rows the cloud has not received yet, with the session token they were written under. */
+  auditPending: PendingUpload[];
+  /** 2 once this PC's audit log holds only rows written here, in order (see upgradeAuditChain). */
+  auditChainVersion?: number;
+  /** The log as it was before that upgrade, kept for reference; it is not verified. */
+  auditLogLegacy?: AuditRow[];
 }
 
 interface AttendanceSessionRow {
@@ -334,10 +347,37 @@ interface RosterRow {
 //  Constants
 // ─────────────────────────────────────────────
 const IS_DEV = process.env.NODE_ENV === "development";
-const PYTHON_PORT = 5001;
+/** Port of the local Python sidecar: 5001 unless something else holds it (chosen at start-up). */
+let pythonPort = Number(process.env.FLASK_PORT) || 5001;
 const VITE_DEV_SERVER_URL = "http://localhost:5173";
 /** Prefer loopback IPv4 — avoids Windows resolving `localhost` to ::1 while Flask binds 127.0.0.1. */
-const PYTHON_BASE_URL = `http://127.0.0.1:${PYTHON_PORT}`;
+function pythonBaseUrl(): string {
+  return `http://127.0.0.1:${pythonPort}`;
+}
+
+/** True if nothing on this PC is listening on the port. */
+function portIsFree(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const srv = createTcpServer();
+    srv.once("error", () => resolve(false));
+    srv.once("listening", () => srv.close(() => resolve(true)));
+    srv.listen(port, "127.0.0.1");
+  });
+}
+
+/** The preferred port if it is free, otherwise any free port the system hands out. */
+async function pickSidecarPort(preferred: number): Promise<number> {
+  if (await portIsFree(preferred)) return preferred;
+  return new Promise((resolve) => {
+    const srv = createTcpServer();
+    srv.once("error", () => resolve(preferred));
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const port = typeof addr === "object" && addr ? addr.port : preferred;
+      srv.close(() => resolve(port));
+    });
+  });
+}
 
 // Optional brand icon. If the asset is missing we silently fall back
 // to Electron's default icon and skip the system tray (acceptable per
@@ -377,6 +417,7 @@ const store = new Store({
     examModeCache: null as ExamState | null,
     clipboardHistoryBackup: null as ClipboardHistoryBackup | null,
     executedDispatchIds: [] as string[],
+    auditPending: [] as PendingUpload[],
   },
 });
 
@@ -457,28 +498,89 @@ const COMLAB_STATION_IDS = ["08", "09", "10", "11", "12"] as const;
 /** When the cloud last answered at all. Drives the sign-in gate's fail-open. */
 let cloudLastReachedAt = Date.now();
 
+/**
+ * Cloud requests go through Chromium's network stack (Electron's net.fetch): it follows the Windows
+ * proxy settings and trusts the Windows certificate store, which a school network with a proxy or
+ * HTTPS inspection needs. Before the app is ready only Node's fetch is available.
+ */
+function cloudFetch(url: string, init: RequestInit): Promise<Response> {
+  return app.isReady() ? (net.fetch(url, init as never) as unknown as Promise<Response>) : fetch(url, init);
+}
+
+/** Server clock minus this PC's clock, learned from response Date headers (0 until the first answer). */
+let clockOffsetMs = 0;
+let clockOffsetKnown = false;
+
+/** "Now" on the server's clock. Exam end times come from the server, so they are compared with this. */
+function serverNow(): number {
+  return Date.now() + clockOffsetMs;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("The operation was aborted due to timeout")), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
 async function cloudCall<T>(
   url: string,
   body: Record<string, unknown>,
   method: "POST" | "GET" = "POST",
+  opts: { anonymous?: boolean; token?: string | null } = {},
 ): Promise<T> {
   if (!url || url.includes("REPLACE_")) {
     throw new Error("Cloud endpoint URL is not configured in electron/main.ts.");
   }
-  // The shared key identifies this app; the session token (issued by the cloud after Google sign-in)
+  // The shared key identifies this app; the session token (issued by the cloud after sign-in)
   // identifies the person. The desktop never states a role itself.
-  const sentToken = (store.get("session")?.token as string | undefined) ?? null;
+  // `anonymous` sends the shared key only (the machine role), for calls made after a token has died.
+  const sessionToken = (store.get("session")?.token as string | undefined) ?? null;
+  const sentToken = opts.anonymous ? null : opts.token !== undefined ? opts.token : sessionToken;
   const headers = buildCloudHeaders(process.env.RUNA_API_KEY ?? "", sentToken);
-  const controller = new AbortController();
-  const t = setTimeout(() => controller.abort(), CLOUD_TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      method,
-      headers,
-      body: method === "GET" ? undefined : JSON.stringify(body),
-      signal: controller.signal,
-    });
-    const text = await res.text();
+  for (let attempt = 0; ; attempt++) {
+    const controller = new AbortController();
+    const t = setTimeout(() => controller.abort(), CLOUD_TIMEOUT_MS);
+    const sentAt = Date.now();
+    let res: Response;
+    let text: string;
+    try {
+      res = await withTimeout(
+        cloudFetch(url, {
+          method,
+          headers,
+          body: method === "GET" ? undefined : JSON.stringify(body),
+          signal: controller.signal,
+        }),
+        CLOUD_TIMEOUT_MS + 1_000,
+      );
+      text = await res.text();
+    } finally {
+      clearTimeout(t);
+    }
+    const offset = clockOffsetFromDate(res.headers.get("date"), sentAt, Date.now());
+    if (offset !== null) {
+      clockOffsetMs = clockOffsetKnown ? Math.round(clockOffsetMs * 0.7 + offset * 0.3) : Math.round(offset);
+      clockOffsetKnown = true;
+    }
+    cloudLastReachedAt = Date.now(); // any HTTP answer means the network works
+    // Lambda is out of concurrent executions: the request never ran, so it is safe to send again.
+    if (isThrottled(res.status)) {
+      if (attempt < THROTTLE_RETRIES) {
+        await new Promise((r) => setTimeout(r, retryDelayMs(attempt)));
+        continue;
+      }
+      throw new Error("server_busy");
+    }
     let parsed: unknown = {};
     if (text) {
       try {
@@ -487,27 +589,37 @@ async function cloudCall<T>(
         throw new Error(`Cloud endpoint returned non-JSON response (${res.status}).`);
       }
     }
-    cloudLastReachedAt = Date.now(); // any HTTP answer means the network works
     if (!res.ok) {
       const msg = typeof parsed === "object" && parsed && "error" in parsed
         ? String((parsed as { error: unknown }).error)
         : `HTTP ${res.status}`;
       // The cloud no longer accepts this person's token (expired or revoked): end the session.
-      if (sentToken && isSessionRejected(res.status, msg)) void endSession("rejected");
+      // Only when it was this session's own token: an old token replayed from the upload queue says nothing about it.
+      if (sentToken && sentToken === sessionToken && isSessionRejected(res.status, msg)) void endSession("rejected");
       throw new Error(msg);
     }
     return parsed as T;
-  } finally {
-    clearTimeout(t);
   }
 }
 
-async function attendanceCheckOutCloud(studentEmail: string, comlabId: string): Promise<void> {
-  const data = await cloudCall<{ ok?: boolean; error?: string }>(CLOUD_ENDPOINTS.audit, {
-    op: "attendance_check_out",
-    studentEmail,
-    comlabId,
-  });
+async function attendanceCheckOutCloud(
+  studentEmail: string,
+  comlabId: string,
+  anonymous = false,
+  session?: { timeIn: string; timeOut: string | null },
+): Promise<void> {
+  const data = await cloudCall<{ ok?: boolean; error?: string }>(
+    CLOUD_ENDPOINTS.audit,
+    {
+      op: "attendance_check_out",
+      studentEmail,
+      comlabId,
+      // A replay names its own session and when the student really left (see the Lambda).
+      ...(session ? { timeIn: session.timeIn, timeOut: session.timeOut ?? undefined } : {}),
+    },
+    "POST",
+    { anonymous },
+  );
   if (data && "ok" in data && data.ok === false) {
     throw new Error(data.error ?? "attendance_check_out failed");
   }
@@ -588,6 +700,8 @@ async function flushPendingAttendance(): Promise<void> {
   const pending = getLocalAttendance()
     .filter((r) => !r.synced)
     .sort((a, b) => a.timeIn.localeCompare(b.timeIn));
+  // Replayed as the machine, not as whoever is signed in now: a queued row usually belongs to an
+  // earlier student, and a student's own session may only write that student's attendance.
   for (const row of pending) {
     try {
       await cloudCall(CLOUD_ENDPOINTS.audit, {
@@ -599,13 +713,9 @@ async function flushPendingAttendance(): Promise<void> {
         professorName: row.professorName,
         classId: row.classId ?? null,
         timeIn: row.timeIn,
-      });
+      }, "POST", { anonymous: true });
       if (row.timeOut) {
-        await cloudCall(CLOUD_ENDPOINTS.audit, {
-          op: "attendance_check_out",
-          studentEmail: row.studentEmail,
-          comlabId: row.comlabId,
-        });
+        await attendanceCheckOutCloud(row.studentEmail, row.comlabId, true, { timeIn: row.timeIn, timeOut: row.timeOut });
       }
       setLocalAttendance(getLocalAttendance().map((r) => (r.id === row.id ? { ...r, synced: true } : r)));
     } catch (e) {
@@ -886,9 +996,47 @@ function logEvent(row: Omit<AuditRow, "id" | "createdAt"> & { id?: number; creat
   sealRow(full, existing[existing.length - 1]);
 
   setAuditRows([...existing, full]);
-  // The row is already in the local chain; a failed cloud write is logged inside insertAuditRemote.
-  insertAuditRemote(full).catch(() => {});
+  // The row is already in the local chain. If the cloud does not get it now, it is queued with the
+  // token it was written under and uploaded later (flushPendingAudit).
+  const s = store.get("session");
+  const entry: PendingUpload = { id: full.id, token: s?.token ?? null, exp: s?.expiresAt ?? 0 };
+  insertAuditRemote(full).catch((e: unknown) => {
+    const msg = e instanceof Error ? e.message.replace(/^Cloud audit write failed: /, "") : String(e);
+    if (!isPermanentRefusal(msg)) store.set("auditPending", enqueue(store.get("auditPending") ?? [], entry));
+  });
   return full;
+}
+
+let auditFlushBusy = false;
+/** Uploads queued audit rows, oldest first, each under the session it was written in. */
+async function flushPendingAudit(): Promise<void> {
+  if (auditFlushBusy) return;
+  auditFlushBusy = true;
+  try {
+    for (const entry of [...(store.get("auditPending") ?? [])]) {
+      const row = getAuditRows().find((r) => r.id === entry.id);
+      const drop = () => store.set("auditPending", (store.get("auditPending") ?? []).filter((x: PendingUpload) => x.id !== entry.id));
+      if (!row) {
+        drop(); // trimmed from the local log; nothing left to send
+        continue;
+      }
+      const plan = uploadPlan(entry, Date.now());
+      try {
+        if (plan.op === "insert") {
+          await cloudCall(CLOUD_ENDPOINTS.audit, { op: "insert", row }, "POST", plan.token ? { token: plan.token } : { anonymous: true });
+        } else {
+          await cloudCall(CLOUD_ENDPOINTS.audit, { op: "insert_late", row, token: plan.token }, "POST", { anonymous: true });
+        }
+        drop();
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (isPermanentRefusal(msg)) drop();
+        else break; // still offline: keep the order and try again later
+      }
+    }
+  } finally {
+    auditFlushBusy = false;
+  }
 }
 
 function normalizeRemoteAuditRow(row: unknown, idx: number): AuditRow {
@@ -927,11 +1075,21 @@ function normalizeRemoteAuditRow(row: unknown, idx: number): AuditRow {
   };
 }
 
-async function listAuditRemote(limit = 200, excludeTypes?: string[]): Promise<AuditRow[]> {
+async function listAuditRemote(
+  limit = 200,
+  excludeTypes?: string[],
+  window: { since?: number; before?: number | null } = {},
+): Promise<AuditRow[]> {
   try {
     const response = await cloudCall<{ ok?: boolean; rows?: unknown[] }>(
       CLOUD_ENDPOINTS.audit,
-      { op: "list", limit, ...(excludeTypes?.length ? { excludeTypes } : {}) },
+      {
+        op: "list",
+        limit,
+        ...(excludeTypes?.length ? { excludeTypes } : {}),
+        ...(window.since ? { since: new Date(window.since).toISOString() } : {}),
+        ...(window.before ? { before: new Date(window.before).toISOString() } : {}),
+      },
     );
     const incoming = Array.isArray(response.rows) ? response.rows : [];
     return incoming.map(normalizeRemoteAuditRow);
@@ -979,10 +1137,21 @@ async function upsertBlockedDomainRemote(domain: string): Promise<void> {
   }
 }
 
-async function readBlockedDomainsShared(): Promise<string[]> {
+let blockedDomainsFetchedAt = 0;
+
+/**
+ * The blocklist rarely changes, so the student enforcement loop (every 15 s) re-reads it from the cloud
+ * at most once a minute (`maxAgeMs`). Admin views ask with 0 and always get the current list.
+ */
+async function readBlockedDomainsShared(maxAgeMs = 0): Promise<string[]> {
+  if (maxAgeMs > 0 && Date.now() - blockedDomainsFetchedAt < maxAgeMs) {
+    const cached = store.get("blockedDomains") as string[] | undefined;
+    if (Array.isArray(cached)) return cached;
+  }
   try {
     const remote = await listBlockedDomainsRemote();
     store.set("blockedDomains", remote);
+    blockedDomainsFetchedAt = Date.now();
     return remote;
   } catch (e) {
     console.warn("[main] readBlockedDomainsShared: cloud unavailable — using local cache:", e);
@@ -1024,8 +1193,19 @@ function findRequest(id: string): ApprovalRequest | undefined {
 // lock, sign out, or delete on the admin's machine instead. They are marked
 // for dispatch and picked up by the target machine from the shared queue.
 
-const DISPATCH_POLL_MS = 8_000;
-const STATION_SYNC_MS = 60_000;
+// Request budget: a Lambda account may allow only 10 calls at once, shared by every PC. These are
+// spread out and staggered so a full lab stays well inside it (see docs/DEPLOYMENT_CHECKLIST.md).
+const DISPATCH_POLL_MS = 20_000;
+const STATION_SYNC_MS = 120_000;
+const BLOCKLIST_MAX_AGE_MS = 60_000;
+
+/** Runs `fn` every `everyMs`, starting at a random point in the first interval so PCs that booted together do not poll in step. */
+function everyStaggered(fn: () => unknown, everyMs: number): void {
+  setTimeout(() => {
+    void fn();
+    setInterval(() => void fn(), everyMs);
+  }, Math.floor(Math.random() * everyMs));
+}
 /** Mirrors PRESENCE_LIVE_WINDOW_MS in src/app/constants/presence.ts (two heartbeats plus slack). */
 const PRESENCE_LIVE_WINDOW_MS = 5 * 60_000 * 2 + 60_000;
 /** A dispatched action older than this is stale and never executed. */
@@ -1281,6 +1461,14 @@ async function executeAction(action: AgentAction): Promise<ActionExecutionResult
       | Array<{ at: number; device: string; reason: string; approvalId?: string }>
       | undefined;
     const rows = Array.isArray(current) ? current : [];
+    // A request raised by a student PC names its drives; they are ejected here, on that PC.
+    const roots = (Array.isArray(action.payload.driveRoots) ? action.payload.driveRoots : [])
+      .map((r) => String(r))
+      .filter((r) => /^[A-Za-z]:\\?$/.test(r));
+    const ejected: string[] = [];
+    for (const root of roots) {
+      if (await ejectDrive(root)) ejected.push(root);
+    }
     store.set("quarantinedUsbEvents", [
       ...rows,
       {
@@ -1290,11 +1478,24 @@ async function executeAction(action: AgentAction): Promise<ActionExecutionResult
         approvalId,
       },
     ]);
+    if (roots.length > 0) {
+      try {
+        tray?.displayBalloon({ title: "RUNA", content: ejected.length ? "A USB drive was ejected for review by lab staff." : "Lab staff asked for a USB drive to be removed." });
+      } catch {
+        /* optional */
+      }
+    }
+    const allEjected = roots.length === 0 || ejected.length === roots.length;
     return {
-      ok: true,
-      status: "executed",
-      message: `USB quarantined: ${device}`,
-      evidence: { device, reason, approvalId: approvalId ?? null },
+      ok: allEjected,
+      status: allEjected ? "executed" : "hard_failed",
+      message:
+        roots.length === 0
+          ? `USB quarantined: ${device}`
+          : allEjected
+            ? `USB drive ejected: ${ejected.join(", ")}`
+            : `Could not eject ${roots.filter((r) => !ejected.includes(r)).join(", ")}; ask the student to remove it.`,
+      evidence: { device, reason, approvalId: approvalId ?? null, roots, ejected },
     };
   }
 
@@ -1326,6 +1527,7 @@ async function executeAction(action: AgentAction): Promise<ActionExecutionResult
       }
     }
     store.set("session", null);
+    setVaultUser(null);
     syncStudentRuntimeEnforcement();
     mainWindow?.webContents.send("session:force-logout");
     return {
@@ -1364,6 +1566,9 @@ async function executeAction(action: AgentAction): Promise<ActionExecutionResult
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let pythonProcess: ChildProcess | null = null;
+/** Set while Runa itself is shutting the sidecar down, so that exit is not treated as a failure. */
+let sidecarStopping = false;
+let sidecarRestartDelayMs = 2_000;
 let stopStudentEnforcement: (() => void) | null = null;
 /** True while exam mode is active on this student machine: the app must not be closed or quit. */
 let examQuitLocked = false;
@@ -1436,13 +1641,13 @@ function syncStudentRuntimeEnforcement(): void {
   if (!session || session.role !== "student") return;
 
   const ctl = createStudentRuntimeEnforcement({
-    pythonPort: PYTHON_PORT,
+    pythonPort,
     sidecarHeaders: sidecarHeaders(),
     pollIntervalMs: 15_000,
     getSession: () => store.get("session"),
     getBlockedDomains: async () => {
       try {
-        return await readBlockedDomainsShared();
+        return await readBlockedDomainsShared(BLOCKLIST_MAX_AGE_MS);
       } catch {
         const local = store.get("blockedDomains") as string[] | undefined;
         return Array.isArray(local) ? local : [];
@@ -1467,13 +1672,20 @@ function syncStudentRuntimeEnforcement(): void {
         /* optional */
       }
     },
+    onUsbSignal: (info) => void proposeUsbQuarantine(info),
   });
 
   const exam = createExamModeController({
     getComlabId: () => getLabStationProfile().comlabId,
     getState: () => readExamModeShared(getLabStationProfile().comlabId),
     getSession: () => store.get("session"),
-    clipboard,
+    // Which kinds of data are on the clipboard, never the data: an entry's `types` is read, never getType().
+    clipboard: {
+      availableFormats: async () => (await clipboard.read()).flatMap((item) => item.types),
+      clear: () => clipboard.clear(),
+    },
+    // The exam's end time is the server's; this PC's clock may be off.
+    now: () => serverNow(),
     logStructured: (row) => {
       logEvent({
         eventType: row.eventType,
@@ -1560,7 +1772,7 @@ function startPythonService(): void {
         AI_PROVIDER: process.env.AI_PROVIDER ?? "groq",
         GROQ_MODEL: process.env.GROQ_MODEL ?? "llama-3.3-70b-versatile",
         AWS_REGION: process.env.AWS_REGION ?? "ap-southeast-1",
-        FLASK_PORT: process.env.FLASK_PORT ?? String(PYTHON_PORT),
+        FLASK_PORT: String(pythonPort),
         // Only this desktop process knows the token, so other programs on the PC cannot drive the sidecar.
         RUNA_LOCAL_TOKEN: SIDECAR_TOKEN,
       },
@@ -1578,15 +1790,36 @@ function startPythonService(): void {
     pythonProcess.stderr?.on("data", (d) =>
       console.error("[python:err]", d.toString().trim()),
     );
-    pythonProcess.on("exit", (code) =>
-      console.warn(`[main] Python service exited with code ${code}`),
-    );
+    const startedAt = Date.now();
+    pythonProcess.on("exit", (code) => {
+      console.warn(`[main] Python service exited with code ${code}`);
+      pythonProcess = null;
+      if (sidecarStopping) return;
+      // USB scans, blocked-site checks, the models and the assistant all live in the sidecar, so a
+      // stopped sidecar (a crash, or someone ending it in Task Manager) is restarted and reported.
+      if (Date.now() - startedAt > 120_000) sidecarRestartDelayMs = 2_000;
+      const session = store.get("session");
+      logEvent({
+        eventType: "sidecar_stopped",
+        eventDescription: "Runa's local protection service stopped and is being restarted.",
+        threatLevel: session?.role === "student" ? "high" : "medium",
+        detail: JSON.stringify({ exitCode: code, restartInMs: sidecarRestartDelayMs, signedIn: session?.userId ?? null }),
+        actorUserId: session?.userId ?? "system",
+        actorRole: session?.role ?? "system",
+        riskTier: session?.role === "student" ? "high" : "medium",
+      });
+      setTimeout(() => {
+        if (!sidecarStopping && !pythonProcess) startPythonService();
+      }, sidecarRestartDelayMs);
+      sidecarRestartDelayMs = Math.min(60_000, sidecarRestartDelayMs * 2);
+    });
   } catch (e) {
     console.error("[main] startPythonService:", e);
   }
 }
 
 function stopPythonService(): void {
+  sidecarStopping = true;
   if (pythonProcess && !pythonProcess.killed) {
     pythonProcess.kill();
     pythonProcess = null;
@@ -1632,6 +1865,29 @@ function createMainWindow(): BrowserWindow {
   }
 
   // Intercept navigation – prevent leaving the app in kiosk mode
+  // If the page crashes (out of memory, a GPU fault), reload it rather than leave a blank window, which
+  // on a PC with the sign-in gate or kiosk mode would stay stuck until a reboot.
+  const recentCrashes: number[] = [];
+  win.webContents.on("render-process-gone", (_event, details) => {
+    logEvent({
+      eventType: "renderer_crashed",
+      eventDescription: "The Runa window crashed and was reloaded.",
+      threatLevel: "medium",
+      detail: JSON.stringify({ reason: details.reason, exitCode: details.exitCode }),
+      actorUserId: "system",
+      actorRole: "system",
+      riskTier: "medium",
+    });
+    const now = Date.now();
+    while (recentCrashes.length && now - recentCrashes[0] > 10 * 60_000) recentCrashes.shift();
+    recentCrashes.push(now);
+    if (details.reason !== "clean-exit" && recentCrashes.length <= 5) {
+      setTimeout(() => {
+        if (!win.isDestroyed()) win.reload();
+      }, 1_500);
+    }
+  });
+
   win.webContents.on("will-navigate", (event, url) => {
     const allowed = IS_DEV
       ? url.startsWith(VITE_DEV_SERVER_URL)
@@ -1724,6 +1980,8 @@ interface CloudSession {
   token?: string;
   expiresAt?: number;
   user?: { email: string; role: Role; displayName: string };
+  /** Milliseconds the token is valid for, counted from receipt (used instead of expiresAt: PC clocks drift). */
+  expiresInMs?: number;
   /** Set when the person signed in with a class code. */
   classId?: number;
   className?: string;
@@ -1825,8 +2083,10 @@ async function completeSignIn(res: CloudSession, method: SignInMethod) {
     role: user.role,
     displayName: user.displayName,
     token: res.token,
-    expiresAt: res.expiresAt,
+    // Counted on this PC's own clock, so a PC whose clock is wrong still ends the session on time.
+    expiresAt: typeof res.expiresInMs === "number" && res.expiresInMs > 0 ? Date.now() + res.expiresInMs : res.expiresAt,
   });
+  setVaultUser(user.email);
   sessionStartedAt = Date.now();
   syncStudentRuntimeEnforcement();
   applyGate();
@@ -1851,10 +2111,16 @@ async function endSession(reason: SessionEndReason): Promise<void> {
     if (reason !== "rejected") {
       // While the token is still ours: close attendance and leave a record of why the session ended.
       if (prev.role === "student") {
+        const comlabId = getLabStationProfile().comlabId;
+        // Closed locally first, so a failed upload is retried by the queue instead of being lost.
+        const closedId = closeLocalOpenAttendanceSession(prev.userId, comlabId);
         try {
-          await attendanceCheckOutCloud(prev.userId, getLabStationProfile().comlabId);
+          // Normally the token is still valid here (the watchdog ends sessions a minute early). If the
+          // PC slept past the expiry, the token is dead, so the machine checks the student out instead.
+          await attendanceCheckOutCloud(prev.userId, comlabId, isExpired(prev, Date.now()));
+          if (closedId) setLocalAttendance(getLocalAttendance().map((r) => (r.id === closedId ? { ...r, synced: true } : r)));
         } catch (e) {
-          console.warn("[main] Attendance check-out skipped or failed:", e);
+          console.warn("[main] Attendance check-out skipped or failed; queued for retry:", e);
         }
       }
       logEvent({
@@ -1868,6 +2134,7 @@ async function endSession(reason: SessionEndReason): Promise<void> {
       });
     }
     store.set("session", null);
+    setVaultUser(null);
     syncStudentRuntimeEnforcement();
     applyGate();
     if (reason !== "signed_out") mainWindow?.webContents.send("session:force-logout", { reason });
@@ -1881,7 +2148,7 @@ function startSessionWatchdog(): void {
   setInterval(() => {
     const s = store.get("session");
     if (!s) return;
-    if (isExpired(s, Date.now())) {
+    if (shouldEndSession(s, Date.now())) {
       void endSession("expired");
       return;
     }
@@ -1891,12 +2158,12 @@ function startSessionWatchdog(): void {
     } catch {
       return;
     }
-    const d = idleDecision({ role: s.role, idleSec, examActive: examQuitLocked });
+    const d = idleDecision({ role: s.role, idleSec, examActive: examQuitLocked, managedPc: store.get("stationManaged") === true });
     if (d === "logout") {
       void endSession("idle");
     } else if (d === "warn" && Date.now() - lastIdleWarningAt > 60_000) {
       lastIdleWarningAt = Date.now();
-      mainWindow?.webContents.send("session:idle-warning", { secondsLeft: Math.max(0, STUDENT_IDLE_LIMIT_SEC - idleSec) });
+      mainWindow?.webContents.send("session:idle-warning", { secondsLeft: Math.max(0, idleLimitFor(s.role) - idleSec) });
     }
   }, 15_000);
 }
@@ -1980,7 +2247,7 @@ function registerIpcHandlers(): void {
       pendingSignIn = await beginGoogleSignIn({
         config: { clientId: cfg.googleClientId, clientSecret: cfg.googleClientSecret, domain: cfg.domain.toLowerCase() },
         openBrowser: (url) => openSignInBrowser(url),
-        fetchFn: (url, init) => fetch(url, init),
+        fetchFn: (url, init) => cloudFetch(url, init),
       });
       const { idToken, nonce } = await pendingSignIn.result;
       mainWindow?.show();
@@ -2005,12 +2272,15 @@ function registerIpcHandlers(): void {
     return true;
   });
 
-  // A visitor with a staff-issued code (lab-scoped, expiring, limited use).
-  ipcMain.handle("auth:code-login", async (_e, code: string) => {
+  // A staff-issued lab code (lab-scoped, expiring, limited use). Alone it signs in a visitor; with a
+  // student's @pcu.edu.ph address it is open-lab use under their name, outside class hours.
+  ipcMain.handle("auth:code-login", async (_e, code: string, identity?: string, name?: string) => {
     try {
       const res = await cloudCall<CloudSession>(CLOUD_ENDPOINTS.policy, {
         op: "auth_code",
         code: String(code ?? ""),
+        identity: String(identity ?? ""),
+        name: String(name ?? ""),
         comlabId: getLabStationProfile().comlabId,
       });
       return await completeSignIn(res, "visitor_code");
@@ -2064,19 +2334,6 @@ function registerIpcHandlers(): void {
     ...getLabStationProfile(),
     managed: store.get("stationManaged") === true,
   }));
-
-  ipcMain.handle("labStation:set", (_e, profile: LabStationProfile) => {
-    const who = store.get("session");
-    if (!who || who.role !== "admin") throw new Error("Only an administrator can change this PC's comlab and label.");
-    // Once an admin has assigned this PC, the assignment is the only source of truth.
-    if (store.get("stationManaged") === true) {
-      throw new Error("This PC's comlab and label are assigned by an administrator.");
-    }
-    const v = validateDesignation({ comlabId: profile?.comlabId, workstationLabel: profile?.workstationLabel });
-    if (!v.ok) throw new Error(v.error);
-    store.set("labStationProfile", v.profile);
-    return { ...getLabStationProfile(), managed: false };
-  });
 
   // ── Station designation (admin) ─────────────
   const requireAdmin = (): { userId: string } => {
@@ -2133,6 +2390,29 @@ function registerIpcHandlers(): void {
       return res.station;
     },
   );
+
+  // Forget a machine entirely (retired, re-imaged, or a laptop that ran Runa once). It registers
+  // again if Runa runs on it later.
+  ipcMain.handle("station:delete", async (_e, hostname: string) => {
+    const admin = requireAdmin();
+    const host = String(hostname ?? "").trim();
+    if (!host) throw new Error("hostname required");
+    const res = await cloudCall<{ ok?: boolean; error?: string }>(CLOUD_ENDPOINTS.policy, { op: "station_delete", hostname: host });
+    if (res.ok === false) throw new Error(res.error ?? "station_delete failed");
+    logEvent({
+      eventType: "station_forgotten",
+      eventDescription: `${host} was removed from the stations list.`,
+      threatLevel: "low",
+      detail: JSON.stringify({ hostname: host }),
+      actorUserId: admin.userId,
+      actorRole: "admin",
+      riskTier: "low",
+    });
+    return true;
+  });
+
+  // How far this PC's clock is from the server's, for the "clock is wrong" warning.
+  ipcMain.handle("clock:status", () => ({ offsetMs: clockOffsetMs, known: clockOffsetKnown }));
 
   ipcMain.handle("station:clear", async (_e, hostname: string) => {
     const admin = requireAdmin();
@@ -2615,7 +2895,7 @@ function registerIpcHandlers(): void {
       const { default: axios } = await import("axios");
       const method = options?.method ?? "POST";
       const timeoutMs = options?.timeoutMs ?? 15_000;
-      const url = `${PYTHON_BASE_URL}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
+      const url = `${pythonBaseUrl()}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
       try {
         const res =
           method === "GET"
@@ -2827,7 +3107,8 @@ function registerIpcHandlers(): void {
   // ── Runa_Folder vault (student-safe automation root) ───────────────────────
   ipcMain.handle("runaFiles:getVaultRoot", () => {
     try {
-      const root = ensureVaultExists(app);
+      const root = ensureUserVault(app);
+      if (!root) return { ok: false as const, error: "Sign in to use your Runa_Folder.", path: null as string | null };
       return { ok: true as const, path: root };
     } catch (e) {
       return {
@@ -3070,8 +3351,9 @@ function registerIpcHandlers(): void {
       console.warn("[main] audit:list: remote audit unavailable — merging local only:", e);
     }
     const localRows = getAuditRows();
+    // Shown merged, never saved merged: this PC's log is a hash chain of the rows written here, in the
+    // order they were written. Saving the cloud copy over it (an earlier bug) broke the chain.
     const merged = mergeAuditStreams(remoteRows, localRows);
-    setAuditRows(merged.slice(0, AUDIT_LIMIT));
     // A shared lab PC's local log holds earlier users' rows too: a student sees only their own.
     const mine =
       viewer?.role === "student"
@@ -3079,6 +3361,21 @@ function registerIpcHandlers(): void {
         : merged;
     const visible = exclude.length ? mine.filter((r) => !exclude.includes(r.eventType)) : mine;
     return visible.slice(0, limit);
+  });
+
+  // Full audit history for a time window (the Chapter 4 field export). Admin only; paged past the
+  // per-call limit. `complete` is false if the safety stop was reached before the start of the window.
+  ipcMain.handle("audit:export", async (_e, sinceDays: number) => {
+    const viewer = store.get("session");
+    if (!viewer || viewer.role !== "admin") throw new Error("Only administrators can export audit history.");
+    const days = Math.max(1, Math.min(60, Math.floor(Number(sinceDays) || 1)));
+    const since = Date.now() - days * 86_400_000;
+    const { rows, complete } = await pageBackInTime(
+      (before) => listAuditRemote(1000, [], { since, before }),
+      { since, pageSize: 1000, maxPages: 100 },
+    );
+    const local = getAuditRows().filter((r) => r.createdAt >= since);
+    return { rows: mergeAuditStreams(rows, local), complete, sinceDays: days };
   });
 
   // Risk bands for a professor's own students. Raw audit rows are fetched and scored
@@ -3090,13 +3387,23 @@ function registerIpcHandlers(): void {
     }
     const wanted = Array.isArray(emails) ? emails.map((x) => String(x)).slice(0, 300) : [];
     if (wanted.length === 0) return [];
-    const res = await cloudCall<{ ok?: boolean; rows?: unknown[]; error?: string }>(CLOUD_ENDPOINTS.audit, {
-      op: "audit_for_users",
-      emails: wanted,
-      limit: 1000,
-    });
-    if (res.ok === false) throw new Error(res.error ?? "audit_for_users failed");
-    const rows = (Array.isArray(res.rows) ? res.rows : []).map(normalizeRemoteAuditRow);
+    // The last 12 hours cover any current session. Paged, because a whole class's heartbeats pass the
+    // 1,000-row limit within a few hours and the oldest rows (each student's sign-in) would be cut off.
+    const since = Date.now() - 12 * 3_600_000;
+    const { rows } = await pageBackInTime(
+      async (before) => {
+        const res = await cloudCall<{ ok?: boolean; rows?: unknown[]; error?: string }>(CLOUD_ENDPOINTS.audit, {
+          op: "audit_for_users",
+          emails: wanted,
+          limit: 1000,
+          since: new Date(since).toISOString(),
+          ...(before ? { before: new Date(before).toISOString() } : {}),
+        });
+        if (res.ok === false) throw new Error(res.error ?? "audit_for_users failed");
+        return (Array.isArray(res.rows) ? res.rows : []).map(normalizeRemoteAuditRow);
+      },
+      { since, pageSize: 1000, maxPages: 8 },
+    );
 
     const cutoff = Date.now() - PRESENCE_LIVE_WINDOW_MS;
     const lastSeen = new Map<string, number>();
@@ -3118,7 +3425,7 @@ function registerIpcHandlers(): void {
         const record = buildSessionRecord(rows, userId);
         if (record) {
           try {
-            const scored = await fetch(`${PYTHON_BASE_URL}/score-session`, {
+            const scored = await fetch(`${pythonBaseUrl()}/score-session`, {
               method: "POST",
               headers: { "content-type": "application/json", ...sidecarHeaders() },
               body: JSON.stringify(record),
@@ -3164,27 +3471,7 @@ function registerIpcHandlers(): void {
       const tier = classifyAction(action);
 
       if (tier === "high" || tier === "medium") {
-        const request: ApprovalRequest = {
-          id: randomUUID(),
-          createdAt: Date.now(),
-          requesterId,
-          requesterRole,
-          action,
-          riskTier: tier,
-          evidence,
-          status: "pending",
-        };
-        const queue = await readQueueShared();
-        await writeQueueShared([...queue, request]);
-        logEvent({
-          eventType: "action_proposed",
-          detail: JSON.stringify({ approvalId: request.id, actionType: action.type }),
-          actorUserId: requesterId,
-          actorRole: requesterRole,
-          approvalId: request.id,
-          riskTier: tier,
-          confidenceScore: action.confidence,
-        });
+        const request = await queueApproval(action, requesterId, requesterRole, tier, evidence);
         return { autoExecuted: false, tier, request };
       }
 
@@ -3209,6 +3496,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle("agent:list-pending", async () =>
     (await readQueueShared()).filter((r) => r.status === "pending"),
   );
+
+  // Pending and decided requests from one cloud read, for views that need both.
+  ipcMain.handle("agent:list-all", async () => readQueueShared());
 
   ipcMain.handle("agent:list-history", async (_e, limit = 50) =>
     (await readQueueShared())
@@ -3501,30 +3791,174 @@ function registerIpcHandlers(): void {
 // ─────────────────────────────────────────────
 //  App lifecycle
 // ─────────────────────────────────────────────
-app.whenReady().then(() => {
+/** Adds a pending request to the shared approvals queue and records that it was proposed. */
+async function queueApproval(
+  action: AgentAction,
+  requesterId: string,
+  requesterRole: Role,
+  tier: RiskTier,
+  evidence?: ApprovalEvidence,
+): Promise<ApprovalRequest> {
+  const request: ApprovalRequest = {
+    id: randomUUID(),
+    createdAt: Date.now(),
+    requesterId,
+    requesterRole,
+    action,
+    riskTier: tier,
+    evidence,
+    status: "pending",
+  };
+  const queue = await readQueueShared();
+  await writeQueueShared([...queue, request]);
+  logEvent({
+    eventType: "action_proposed",
+    detail: JSON.stringify({ approvalId: request.id, actionType: action.type, targetPc: action.payload?.targetPc ?? null }),
+    actorUserId: requesterId,
+    actorRole: requesterRole,
+    approvalId: request.id,
+    riskTier: tier,
+    confidenceScore: action.confidence,
+  });
+  return request;
+}
+
+/**
+ * A removable drive on a student PC goes to IT for review when the scan found something, or when an
+ * exam is running in this lab. An ordinary USB stick in class is only logged, so IT is not flooded.
+ * The request names this PC, so an approved quarantine is carried out here (the drive is ejected).
+ */
+async function proposeUsbQuarantine(info: {
+  roots: string[];
+  filesScanned: number;
+  threats: Array<{ path: string; kind: string; detail: string }>;
+}): Promise<void> {
+  const session = store.get("session");
+  if (!session || session.role !== "student" || info.roots.length === 0) return;
+  const duringExam = examQuitLocked;
+  if (info.threats.length === 0 && !duringExam) return;
+  const station = getLabStationProfile();
+  const why = info.threats.length > 0 ? `${info.threats.length} threat signal(s) found by the scan` : "a USB drive was inserted during an exam";
+  try {
+    await queueApproval(
+      {
+        type: "quarantine_usb",
+        scope: "session",
+        reversible: true,
+        payload: {
+          targetHostname: os.hostname(),
+          targetPc: station.workstationLabel,
+          comlabId: station.comlabId,
+          studentId: session.userId,
+          driveRoots: info.roots,
+          device: `Removable drive ${info.roots.join(", ")}`,
+          reason: info.threats.length > 0 ? "threat_found" : "usb_during_exam",
+          threats: info.threats.slice(0, 5).map((t) => ({ kind: t.kind, path: String(t.path).slice(0, 160) })),
+        },
+        confidence: info.threats.length > 0 ? 0.9 : 0.7,
+        reasoning: `On ${station.workstationLabel} in COMLAB ${station.comlabId}: ${why}. Proposed: eject the drive.`,
+      },
+      session.userId,
+      "student",
+      "high",
+      { scanResult: { roots: info.roots, filesScanned: info.filesScanned, threats: info.threats.length }, sourceAlert: info.threats.length > 0 ? "usb_auto_scan_threat" : "usb_during_exam" },
+    );
+  } catch (e) {
+    console.warn("[main] proposeUsbQuarantine: could not reach the approvals queue:", e);
+  }
+}
+
+/** Ejects a removable drive (Windows), the way Explorer's "Eject" does. True if the drive is gone afterwards. */
+function ejectDrive(root: string): Promise<boolean> {
+  const letter = /^([A-Za-z]):/.exec(String(root))?.[1]?.toUpperCase();
+  if (!letter || process.platform !== "win32") return Promise.resolve(false);
+  const script = `$s = New-Object -ComObject Shell.Application; $d = $s.Namespace(17).ParseName('${letter}:'); if ($d) { $d.InvokeVerb('Eject') }`;
+  return new Promise((resolve) => {
+    execFile("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 20_000 }, () => {
+      setTimeout(() => resolve(!fsSync.existsSync(`${letter}:\\`)), 1_500);
+    });
+  });
+}
+
+/**
+ * A session still stored at start-up belongs to whoever used the PC before Runa was closed or the PC
+ * restarted. It is ended here, before any window shows, so the next person never lands in it. The
+ * attendance row is closed locally and uploaded by the queue (as the machine).
+ */
+function endLeftoverSession(): void {
+  const prev = store.get("session");
+  if (!prev) return;
+  store.set("session", null);
+  setVaultUser(null);
+  if (prev.role === "student") closeLocalOpenAttendanceSession(prev.userId, getLabStationProfile().comlabId);
+  logEvent({
+    eventType: "session_ended",
+    eventDescription: "A session left from before Runa restarted was closed.",
+    threatLevel: "low",
+    detail: JSON.stringify({ reason: "app_restart", user: prev.userId, role: prev.role }),
+    actorUserId: "system",
+    actorRole: "system",
+    riskTier: "low",
+  });
+}
+
+const AUDIT_CHAIN_VERSION = 2;
+
+/**
+ * Earlier versions saved the merged cloud copy over this PC's log, which broke its hash chain. On the
+ * first start of this version a log like that is set aside (kept, not verified) and a fresh chain starts,
+ * with a first row saying so. A PC that never had the bug (a fresh install) just starts the chain.
+ */
+function upgradeAuditChain(): void {
+  if ((store.get("auditChainVersion") ?? 1) >= AUDIT_CHAIN_VERSION) return;
+  const old = getAuditRows();
+  store.set("auditChainVersion", AUDIT_CHAIN_VERSION);
+  if (old.length === 0) return;
+  store.set("auditLogLegacy", old.slice(-AUDIT_LIMIT));
+  setAuditRows([]);
+  logEvent({
+    eventType: "audit_chain_restarted",
+    eventDescription: "This PC's audit chain was restarted after an upgrade; the earlier log is kept separately.",
+    threatLevel: "low",
+    detail: JSON.stringify({ previousRows: old.length, reason: "earlier versions mixed cloud copies into this PC's log" }),
+    actorUserId: "system",
+    actorRole: "system",
+    riskTier: "low",
+  });
+}
+
+app.whenReady().then(async () => {
+  upgradeAuditChain();
+  endLeftoverSession();
   registerIpcHandlers();
   try {
     ensureVaultExists(app);
   } catch (e) {
     console.error("[main] Runa_Folder vault init:", e);
   }
+  pythonPort = await pickSidecarPort(pythonPort);
   startPythonService();
   mainWindow = createMainWindow();
   tray = createTray();
   syncStudentRuntimeEnforcement();
   // Re-assert the login item from the last settings an administrator pushed to this PC.
   applyAutoStart(store.get("settings").autoStart === true);
-  setInterval(() => void pollDispatchedActions(), DISPATCH_POLL_MS);
+  everyStaggered(() => pollDispatchedActions(), DISPATCH_POLL_MS);
   readMachineGuid();
   // Give reg.exe a moment to answer so the first station sync already carries the hardware identity.
   setTimeout(() => void syncStationDesignation(), 1_500);
-  setInterval(() => void syncStationDesignation(), STATION_SYNC_MS);
+  everyStaggered(() => syncStationDesignation(), STATION_SYNC_MS);
   startSessionWatchdog();
   // The sign-in gate must come up at launch (before any sync) and track cloud reachability.
   applyGate();
   setInterval(() => applyGate(), 5_000);
   // Offline check-ins recorded on this PC upload as soon as the cloud is reachable again.
   setInterval(() => void flushPendingAttendance(), 120_000);
+  // Anything left from before the restart (a check-out after a reboot) goes up soon, not in two minutes.
+  setTimeout(() => void flushPendingAttendance(), 15_000);
+  // Audit rows recorded while the cloud was unreachable follow the same way.
+  setInterval(() => void flushPendingAudit(), 120_000);
+  void flushPendingAudit();
   // If Runa was killed mid-exam, give the user their clipboard history setting back.
   // A still-running exam turns it off again within seconds.
   void setClipboardHistoryForExam(false, "system");
@@ -3551,9 +3985,23 @@ app.on("before-quit", (event) => {
     if (session?.role === "student" && session.userId) {
       const profile = getLabStationProfile();
       closeLocalOpenAttendanceSession(session.userId, profile.comlabId);
-      // Best-effort; don't block app quit on a network round trip.
+      // Best-effort; don't block app quit on a network round trip. The queue retries it if needed.
       void attendanceCheckOutCloud(session.userId, profile.comlabId).catch(() => {});
     }
+    if (session) {
+      logEvent({
+        eventType: "logout",
+        eventDescription: "Signed out because Runa was closed.",
+        threatLevel: "low",
+        detail: JSON.stringify({ reason: "app_quit" }),
+        actorUserId: session.userId,
+        actorRole: session.role,
+        riskTier: "low",
+      });
+    }
+    // A closed Runa must not reopen as the last person: lab PCs are shared and are not reset.
+    store.set("session", null);
+    setVaultUser(null);
   } catch (e) {
     console.warn("[main] before-quit: attendance checkout failed:", e);
   }

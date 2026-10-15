@@ -60,6 +60,12 @@ export async function proposeAction(
   return res;
 }
 
+/** Pending and decided requests from one read (cheaper than listPending + listHistory). */
+export async function listAll(): Promise<ApprovalRequest[]> {
+  const list = await window.electronAPI.agent.listAll();
+  return list as ApprovalRequest[];
+}
+
 export async function listPending(): Promise<ApprovalRequest[]> {
   const list = await window.electronAPI.agent.listPending();
   return list as ApprovalRequest[];

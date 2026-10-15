@@ -6,11 +6,10 @@ Electron spawns this via child_process.spawn.
 
 Endpoints
 ─────────
-  POST /scan-file     → ClamAV file scan
   GET  /usb-list
   POST /scan-usb      → USB device enumeration + scan
   POST /analyze-url   → URL reputation check
-  POST /enforcement/chrome-policy-check → Recent Chrome visits vs blocklist (Windows, best-effort)
+  POST /enforcement/chrome-policy-check → Recent browser visits vs blocklist (Chrome, Edge, Brave, Firefox; Windows)
   POST /enforcement/usb-mount-scan      → Shallow scan of removable drive roots (EICAR heuristic)
   POST /ai-task       → Lambda Function URL proxy
   GET  /health        → liveness check
@@ -34,6 +33,16 @@ import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
+
+try:
+    # HTTPS through the Windows certificate store instead of Python's bundled one: on a network that
+    # inspects HTTPS (common in schools) the inspecting certificate is trusted by Windows, not by Python,
+    # and calls to the AI Lambda would otherwise fail. Optional: without it the bundled store is used.
+    import truststore  # pyright: ignore[reportMissingImports]
+
+    truststore.inject_into_ssl()
+except Exception:  # noqa: BLE001
+    pass
 
 import requests  # pyright: ignore[reportMissingImports]
 from flask import Flask, jsonify, request
@@ -165,8 +174,11 @@ if env_file.exists():
 
 PORT = int(os.environ.get("FLASK_PORT", 5001))
 AWS_REGION = os.environ.get("AWS_REGION", "ap-southeast-1")
-# Paste your deployed Lambda Function URL below.
-AI_LAMBDA_URL = "https://7bid3jnr6woju6wnlhufbfw34q0cdnbr.lambda-url.ap-southeast-1.on.aws/"
+# The AI Lambda's Function URL. The desktop passes its built-in value (runa.config.json) in the
+# environment; the constant is only a fallback for running the sidecar on its own.
+AI_LAMBDA_URL = (os.environ.get("AI_LAMBDA_URL") or "").strip() or "https://7bid3jnr6woju6wnlhufbfw34q0cdnbr.lambda-url.ap-southeast-1.on.aws/"
+# The shared Runa key, also from the desktop's environment. The AI Lambda refuses calls without it.
+RUNA_API_KEY = (os.environ.get("RUNA_API_KEY") or "").strip()
 MAX_AI_PROMPT_CHARS = 8_000
 MAX_HISTORY_TURNS = 24
 MAX_GROQ_TOKENS = 2_048
@@ -193,23 +205,12 @@ def _require_local_token():
         return jsonify(ok=False, error="unauthorized"), 401
     return None
 
-# EICAR standard test string (embedded in many AV test files)
-EICAR_MARKER = b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE"
-
 AI_OFFLINE_FALLBACK = (
     "The AI sidecar is running, but the cloud AI provider could not be reached from this machine "
     "(missing Lambda URL, network policy, or provider access). This is a labeled offline response — "
     "your message was still received. For the thesis demo, configure AI_LAMBDA_URL "
     "or continue using keyword-based stubs in the UI."
 )
-
-
-def _sha256_file(p: Path) -> str:
-    h = hashlib.sha256()
-    with p.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def _normalize_url(raw: str) -> tuple[str, str]:
@@ -342,55 +343,6 @@ def health():
         },
         timestamp=time.time(),
     )
-
-
-# ─────────────────────────────────────────────
-#  /scan-file  – ClamAV malware scanning
-# ─────────────────────────────────────────────
-@app.post("/scan-file")
-def scan_file():
-    body = request.get_json(force=True)
-    file_path: str = body.get("path", "")
-    p = Path(file_path)
-
-    if not file_path or not p.is_file():
-        return jsonify(ok=False, error="File not found"), 400
-
-    try:
-        with p.open("rb") as f:
-            head = f.read(65536)
-    except OSError as e:
-        return jsonify(ok=False, error=str(e)), 400
-
-    if EICAR_MARKER in head:
-        sha256 = _sha256_file(p)
-        log.info("scan-file EICAR test signature detected: %s", file_path)
-        return jsonify(
-            ok=True,
-            clean=False,
-            threat="EICAR-TEST-SIGNATURE",
-            sha256=sha256,
-            engine="builtin-eicar",
-        )
-
-    sha256 = _sha256_file(p)
-
-    if CLAMD_AVAILABLE:
-        try:
-            cd = clamd.ClamdUnixSocket()  # or ClamdNetworkSocket("127.0.0.1", 3310)
-            result = cd.scan(file_path)
-            status = result.get(file_path, ("OK", ""))[0]
-            threat = result.get(file_path, ("OK", ""))[1]
-            clean = status == "OK"
-        except Exception as e:
-            log.error("ClamAV error: %s", e)
-            clean, threat = True, None  # fallback: allow
-    else:
-        clean, threat = True, None
-        log.warning("ClamAV not installed – returning stub result (file hashed)")
-
-    log.info("scan-file %s → clean=%s", file_path, clean)
-    return jsonify(ok=True, clean=clean, threat=threat, sha256=sha256, engine="clamd" if CLAMD_AVAILABLE else "stub")
 
 
 # ─────────────────────────────────────────────
@@ -624,6 +576,8 @@ def ai_task():
             "kbTopK": kb_top_k,
         }
         headers = {"Content-Type": "application/json"}
+        if RUNA_API_KEY:
+            headers["x-runa-key"] = RUNA_API_KEY
         res = requests.post(
             AI_LAMBDA_URL,
             json=lambda_payload,

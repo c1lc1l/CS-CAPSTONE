@@ -38,3 +38,6 @@ build_win.log
 
 # Built into the exe at build time; holds the shared key. Never commit.
 runa.config.json
+
+# Local exports of production data (personal data; never commit)
+archive/

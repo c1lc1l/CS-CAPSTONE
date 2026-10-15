@@ -121,7 +121,9 @@ Sign-in methods (policy Lambda, callable only with the key alone):
   shown only to administrators and to that class's professor, and never cached on a PC.
 - **Administrator** (`auth_admin`): an address in `RUNA_BOOTSTRAP_ADMINS` (or an active admin account) plus
   `RUNA_ADMIN_PASSPHRASE`. A wrong passphrase and a non-admin give the same answer.
-- **Visitor code** (`auth_code`): lab-scoped, expiring, limited uses, issued by staff.
+- **Lab code** (`auth_code`): lab-scoped, expiring, limited uses, issued by staff. Alone it gives a short visitor
+  session; with a @pcu.edu.ph `identity` it gives a student session under that address for open-lab use (self-asserted,
+  checked before a use is spent).
 - **Google** (`auth_google`): verified with Google (audience, issuer, expiry, verified email, domain, nonce). Off
   unless `GOOGLE_CLIENT_ID` is set.
 
@@ -155,7 +157,12 @@ to stop new sign-ins; rotate a class's codes if a code leaks).
 **Audit Lambda** - roles in brackets.
 - `list` [admin, student(own rows only)] with optional `excludeTypes` (for example `["presence_heartbeat"]`);
   `insert` [all, with the forgery rules above]; `audit_for_users` [admin, professor(roster only)]
-- `attendance_check_in`, `attendance_check_out`, `attendance_touch` [admin, student(self), system]
+- `attendance_check_in`, `attendance_check_out`, `attendance_touch` [admin, student(self), system]. A check-in for the same
+  student and time-in as an existing row is acknowledged, not copied (PCs replay check-ins recorded offline). A check-out may
+  name `timeIn` (close only that session) and `timeOut` (when the student left), so a late replay neither closes a newer
+  session nor stamps the time it got through.
+- `insert_late` [system]: uploads an audit row a PC recorded offline, carrying the token of the session that wrote it; accepted
+  only if that token is genuine and was valid at the row's own time (and the row is under 14 days old)
 - `attendance_list` [admin, professor(own class)] with `comlabId`, optional `classId`, `since`, `limit`
 - `attendance_close_stale` [all] closes sessions whose machine stopped reporting, at their last-seen time (`staleMinutes`, 5-240, default 20)
 - `class_list` [all; sign-in codes only for admin and the class's own professor], `class_upsert` [admin, professor(own)], `class_code_rotate` [admin, professor(own class)], `roster_list` and `roster_replace` [admin, professor(own class)]
@@ -167,7 +174,9 @@ to stop new sign-ins; rotate a class's codes if a code leaks).
 **Policy Lambda**
 - `list_blocked_domains` [all], `upsert_blocked_domain` and `delete_blocked_domain` [admin]
 - `get_exam_mode` [all], `set_exam_mode` [admin, professor(teaching now)]; `durationMin` 1-480, always has an end time
-- `station_register`, `station_get` [all] (`station_get` also records that the machine is on and its hardware identity); `station_list`, `station_set`, `station_clear`, `station_settings_set` [admin]; labels `PC-01`..`PC-99`, one machine per label per lab
+- `station_register`, `station_get` [all] (`station_get` also records that the machine is on and its hardware identity); `station_list`, `station_set`, `station_clear`, `station_settings_set`, `station_delete` [admin]; labels `PC-01`..`PC-99`, one machine per label per lab
+- A scheduled EventBridge event (`{"source": "aws.events"}`, no `requestContext`) runs one small read and returns: the daily
+  keep-alive. It cannot be reached through the Function URL, whose events always carry `requestContext`.
 - `policy_adoption_list` [all], `policy_adoption_set` [admin]; confirming requires a `documentRef`
 - `schema_status` [admin] probes every table/column the app needs and names the migration that adds each
 - `auth_class_code`, `auth_admin`, `auth_code`, `auth_google` [system only]: the sign-in methods above; each returns the session token
@@ -178,6 +187,16 @@ to stop new sign-ins; rotate a class's codes if a code leaks).
 
 **Approvals Lambda**
 - `list` [admin, professor, student, filtered by role], `upsert` [admin, professor, student(add only)]
+
+Sessions issued by the sign-in operations carry `expiresInMs` as well as `expiresAt`; the desktop counts from when it
+receives the answer, so a PC with a wrong clock still ends sessions on time.
+
+All three data handlers share one HTTP transport (a test checks they are identical) that keeps one HTTPS connection to
+Supabase open across warm invocations, so a database call does not pay for a new TLS handshake each time. A throttled call
+(HTTP 429, the account's concurrent executions used up) is retried by the desktop with a randomised backoff.
+
+The AI Lambda answers "the assistant is busy" (with `busy: true`) when the AI provider rate-limits it, instead of the
+generic offline text.
 
 ## 6. Tests
 

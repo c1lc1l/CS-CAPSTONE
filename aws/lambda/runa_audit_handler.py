@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -36,6 +37,7 @@ STAFF = ("admin", "professor")
 OP_ROLES = {
     "list": ("admin", "student"),
     "insert": ALL,
+    "insert_late": ("system",),
     "audit_for_users": STAFF,
     "attendance_check_in": ("admin", "student", "system"),
     "attendance_check_out": ("admin", "student", "system"),
@@ -177,16 +179,43 @@ def _headers(prefer: str | None = None):
     return h
 
 
+# --- BEGIN RUNA HTTP (identical in every data handler; verified by test_lambdas.py) ---
+# One HTTPS connection per host is kept open across warm invocations, so each database call does not
+# pay for a new TLS handshake. Shorter calls mean fewer Lambda executions running at once, which
+# matters on an account limited to a few concurrent executions.
+_CONNECTIONS = {}
+
+
 def _http_json(method: str, url: str, payload=None, headers=None):
+    parts = parse.urlsplit(url)
+    path = parts.path + ("?" + parts.query if parts.query else "")
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    req = request.Request(url, data=data, method=method.upper(), headers=headers or {})
-    try:
-        with request.urlopen(req, timeout=20) as r:
-            raw = r.read().decode("utf-8") if r.length != 0 else ""
-            return json.loads(raw) if raw else None
-    except error.HTTPError as e:
-        detail = e.read().decode("utf-8", errors="ignore")
-        raise RuntimeError(f"supabase_http_{e.code}: {detail[:360]}")
+    hdrs = dict(headers or {})
+    if data is not None:
+        hdrs.setdefault("Content-Type", "application/json")
+    for attempt in range(2):
+        conn = _CONNECTIONS.get(parts.netloc)
+        reused = conn is not None
+        if conn is None:
+            conn = http.client.HTTPSConnection(parts.netloc, timeout=20)
+            _CONNECTIONS[parts.netloc] = conn
+        try:
+            conn.request(method.upper(), path, body=data, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="ignore")
+        except (http.client.HTTPException, OSError):
+            conn.close()
+            _CONNECTIONS.pop(parts.netloc, None)
+            # A kept-alive connection the server has since closed fails before the request is
+            # processed, so one retry on a fresh connection is safe. A fresh connection failing is real.
+            if reused and attempt == 0:
+                continue
+            raise
+        if resp.status >= 400:
+            raise RuntimeError(f"supabase_http_{resp.status}: {raw[:360]}")
+        return json.loads(raw) if raw else None
+    return None
+# --- END RUNA HTTP ---
 
 
 def _parse_event_body(event):
@@ -204,6 +233,30 @@ def _to_iso(v):
     if isinstance(v, str) and v:
         return v
     return datetime.now(timezone.utc).isoformat()
+
+
+def _iso_bound(v):
+    """A caller-supplied time bound as a canonical UTC ISO string, or None if absent or not a time."""
+    if v is None or v == "":
+        return None
+    try:
+        if isinstance(v, (int, float)):
+            return datetime.fromtimestamp(v / 1000.0, tz=timezone.utc).isoformat()
+        d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _time_window(params, since, before):
+    """Adds created_at bounds (since inclusive, before inclusive) so callers can page back in time."""
+    since, before = _iso_bound(since), _iso_bound(before)
+    if since and before:
+        params["and"] = f"(created_at.gte.{since},created_at.lte.{before})"
+    elif since:
+        params["created_at"] = f"gte.{since}"
+    elif before:
+        params["created_at"] = f"lte.{before}"
 
 
 def _normalize_out(row, idx):
@@ -228,7 +281,7 @@ def _normalize_out(row, idx):
 _EVENT_TYPE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 
 
-def _op_list(limit: int, ctx, exclude_types=None):
+def _op_list(limit: int, ctx, exclude_types=None, since=None, before=None):
     safe_limit = max(1, min(int(limit or 200), 1000))
     params = {
         "select": "*",
@@ -240,6 +293,7 @@ def _op_list(limit: int, ctx, exclude_types=None):
     skip = [t for t in (exclude_types or []) if isinstance(t, str) and _EVENT_TYPE_RE.match(t)][:10]
     if skip:
         params["event_type"] = f"not.in.({','.join(skip)})"
+    _time_window(params, since, before)
     if ctx["role"] == "student":
         # A student only ever reads their own trail, never other students'.
         if not ctx["user"]:
@@ -266,6 +320,36 @@ def _may_write_audit_row(row, ctx) -> bool:
     if r == "system":  # the machine, before anyone signs in
         return role == "system"
     return role in (r, "system", "agent") and actor in (ctx["user"], "system", "unknown", "agent")
+
+
+LATE_INSERT_MAX_AGE_DAYS = 14
+
+
+def _op_insert_late(body):
+    """
+    Uploads an audit row that a PC recorded while it was offline, after the session that wrote it
+    has ended. The PC sends the session token it held when it wrote the row. The token must be
+    genuine and must have been valid at the row's own time, and the row must pass the same
+    ownership rules as a live insert under that session. Rows older than 14 days are refused.
+    """
+    row, token = body.get("row"), str(body.get("token") or "").strip()
+    if not isinstance(row, dict) or not token:
+        return {"ok": False, "error": "invalid_request"}
+    created = row.get("createdAt")
+    if not isinstance(created, (int, float)):
+        return {"ok": False, "error": "invalid_request"}
+    at = created / 1000.0
+    now = time.time()
+    if at > now + 300 or at < now - LATE_INSERT_MAX_AGE_DAYS * 86400:
+        return {"ok": False, "error": "forbidden"}
+    if not RUNA_TOKEN_SECRET:
+        return {"ok": False, "error": "server_not_configured"}
+    # Verified as of the row's time: an expired token is fine if it was valid when the row was written.
+    claims, _why = _verify_token(token, RUNA_TOKEN_SECRET, at)
+    if claims is None or float(claims.get("iat", 0)) > at + 60:
+        return {"ok": False, "error": "forbidden"}
+    ctx = {"role": claims["role"], "user": claims["sub"].strip().lower(), "name": str(claims.get("name") or "")}
+    return _op_insert(row, ctx)
 
 
 def _op_insert(row, ctx):
@@ -364,14 +448,14 @@ def _op_audit_for_users(body: dict, ctx):
         return {"ok": True, "rows": []}
     safe_limit = max(1, min(int(body.get("limit", 500)), 1000))
     quoted = ",".join('"' + e.replace('"', "") + '"' for e in sorted(wanted))
-    q = parse.urlencode(
-        {
-            "select": "*",
-            "actor_user_id": f"in.({quoted})",
-            "order": "created_at.desc",
-            "limit": str(safe_limit),
-        }
-    )
+    params = {
+        "select": "*",
+        "actor_user_id": f"in.({quoted})",
+        "order": "created_at.desc",
+        "limit": str(safe_limit),
+    }
+    _time_window(params, body.get("since"), body.get("before"))
+    q = parse.urlencode(params)
     rows = _http_json("GET", f"{SUPABASE_URL}/rest/v1/{TABLE}?{q}", headers=_headers()) or []
     return {"ok": True, "rows": [_normalize_out(r, i) for i, r in enumerate(rows)]}
 
@@ -445,6 +529,12 @@ def _op_attendance_check_in(body: dict):
     ti = _to_iso(body.get("timeIn") or body.get("time_in"))
     now = _now_iso()
 
+    # A PC replays check-ins it recorded while offline, and may replay one the cloud already has.
+    # The same student and the same time-in is the same check-in: do not close it or add a copy.
+    dq = parse.urlencode({"select": "id", "student_email": f"eq.{student_email}", "time_in": f"eq.{ti}", "limit": "1"})
+    if _http_json("GET", f"{SUPABASE_URL}/rest/v1/{ATT_TABLE}?{dq}", headers=_headers()):
+        return {"ok": True, "duplicate": True}
+
     _attendance_close_open_rows(student_email, comlab_id, workstation)
 
     payload = {
@@ -476,8 +566,15 @@ def _op_attendance_check_out(body: dict):
         q = f"student_email=eq.{se}&comlab_id=eq.{cid}&time_out=is.null"
     else:
         q = f"student_email=eq.{se}&time_out=is.null"
+    # A replayed check-out (recorded while offline) names its own session and the time the student
+    # actually left, so it neither closes a newer session nor stamps the time it finally got through.
+    time_in = _iso_bound(body.get("timeIn"))
+    if time_in:
+        q += f"&time_in=eq.{parse.quote(time_in, safe='')}"
+    left_at = _iso_bound(body.get("timeOut"))
+    stamp = left_at if left_at and left_at <= now else now
     url = f"{SUPABASE_URL}/rest/v1/{ATT_TABLE}?{q}"
-    payload = {"time_out": now, "updated_at": now}
+    payload = {"time_out": stamp, "updated_at": now}
     _http_json("PATCH", url, payload=payload, headers=_headers("return=minimal"))
     return {"ok": True}
 
@@ -1109,9 +1206,11 @@ def lambda_handler(event, _context):
             return _resp(403, refused)
 
         if op == "list":
-            result = _op_list(int(body.get("limit", 200)), ctx, body.get("excludeTypes"))
+            result = _op_list(int(body.get("limit", 200)), ctx, body.get("excludeTypes"), body.get("since"), body.get("before"))
         elif op == "insert":
             result = _op_insert(body.get("row"), ctx)
+        elif op == "insert_late":
+            result = _op_insert_late(body)
         elif op == "audit_for_users":
             result = _op_audit_for_users(body, ctx)
         elif op == "attendance_check_in":

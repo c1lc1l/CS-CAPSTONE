@@ -58,7 +58,7 @@ export function AdminPolicyPanel() {
     void loadBlocked();
     void (async () => {
       try {
-        const rows = await api.audit.list(1000);
+        const rows = await api.audit.list(1000, { excludeTypes: ["presence_heartbeat"] });
         const count = (t: string) => rows.filter((r) => r.eventType === t).length;
         const pending = (await listPending()).length;
         setStats({
@@ -248,7 +248,7 @@ export function AdminPolicyPanel() {
         </div>
 
         <div className={`${ADMIN_PANEL_CLASS} p-4`} style={ADMIN_PANEL_STYLE}>
-          <p className="text-[#c5d5ea] mb-2" style={{ fontSize: "12px" }}>Human oversight, from the audit log (latest 1,000 events)</p>
+          <p className="text-[#c5d5ea] mb-2" style={{ fontSize: "12px" }}>Human oversight, from the audit log (latest 1,000 events, heartbeats excluded)</p>
           {stats ? (
             <div className="flex flex-wrap gap-3">
               {([

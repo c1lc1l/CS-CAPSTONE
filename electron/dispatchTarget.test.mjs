@@ -91,5 +91,16 @@ test("descriptions name the PC and the machine", () => {
   assert.ok(CONTAINMENT_ACTIONS.has("lock_cluster") && !CONTAINMENT_ACTIONS.has("quarantine_usb"));
 });
 
+test("a USB quarantine raised by a student PC is sent back to that PC; an unaddressed one stays put", () => {
+  const fromStudentPc = {
+    requesterId: "ana@pcu.edu.ph",
+    requesterRole: "student",
+    action: { type: "quarantine_usb", payload: { targetHostname: "LAB08-PC05", targetPc: "PC-05", driveRoots: ["E:\\"] } },
+  };
+  assert.deepEqual(dispatchTargetFor(fromStudentPc), { kind: "station", hostname: "LAB08-PC05", label: "PC-05" });
+  const adminsOwnPort = { requesterId: "admin@pcu.edu.ph", requesterRole: "admin", action: { type: "quarantine_usb", payload: { device: "Kingston" } } };
+  assert.equal(dispatchTargetFor(adminsOwnPort), null, "never falls back to the whole lab");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

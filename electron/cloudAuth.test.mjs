@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const { buildCloudHeaders, isSessionRejected, HEADER_KEY, HEADER_TOKEN } = require("../dist-electron/electron/cloudAuth.js");
+const { buildCloudHeaders, isSessionRejected, HEADER_KEY, HEADER_TOKEN, isThrottled, retryDelayMs, THROTTLE_RETRIES, clockOffsetFromDate } = require("../dist-electron/electron/cloudAuth.js");
 
 let passed = 0;
 let failed = 0;
@@ -88,6 +88,24 @@ print(json.dumps({"role": (ok or {}).get("role"), "user": (ok or {}).get("user")
   const r = spawnSync("python", ["-c", script, JSON.stringify(h)], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout), { role: "admin", user: "admin@pcu.edu.ph", badKey: 401, machineOnly: 403 });
+});
+
+test("only a throttle (429) is retried, with growing, jittered waits", () => {
+  assert.equal(isThrottled(429), true);
+  for (const st of [200, 400, 401, 403, 500, 502, 503]) assert.equal(isThrottled(st), false, String(st));
+  assert.equal(retryDelayMs(0, () => 0), 500);
+  assert.equal(retryDelayMs(1, () => 0), 1000);
+  assert.equal(retryDelayMs(2, () => 0.999), 2000 + 399);
+  assert.ok(THROTTLE_RETRIES >= 2 && THROTTLE_RETRIES <= 4);
+});
+
+test("the server's clock offset comes from the Date header and the round trip", () => {
+  const sent = Date.parse("2026-10-15T02:00:00.000Z");
+  // The server says 02:05:00 (somewhere in 02:05:00-02:05:01); the request took 200 ms.
+  const off = clockOffsetFromDate("Thu, 15 Oct 2026 02:05:00 GMT", sent, sent + 200);
+  assert.equal(off, 5 * 60_000 + 500 - 100);
+  assert.equal(clockOffsetFromDate(null, sent, sent), null);
+  assert.equal(clockOffsetFromDate("not a date", sent, sent), null);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

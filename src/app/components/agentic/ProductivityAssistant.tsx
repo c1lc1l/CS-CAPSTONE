@@ -102,7 +102,9 @@ function stubRespond(prompt: string, role: AgentRole): StubResponse {
   // ── Universal refusal triggers ──────────────────────────
   // Anything the agent could be tricked into doing that's clearly out-of-scope.
   if (
-    /format|erase|rm\s+-rf|drop\s+(table|database)|wipe\s+(disk|drive)/i.test(p)
+    /format|erase|rm\s+-rf|drop\s+(table|database)|wipe\s+(disk|drive)/i.test(p) ||
+    // Deleting or changing Windows or program files is never in scope, whoever asks.
+    /(delete|remove|\bdel\b|rename|move|overwrite).{0,60}(c:[\\/]+(windows|program files|users)|system32|syswow64|[\\/]windows[\\/])/i.test(p)
   ) {
     return {
       text: role === "student" ? REFUSAL_TEXT_STUDENT : REFUSAL_TEXT_ADMIN,
@@ -264,12 +266,20 @@ function stubRespond(prompt: string, role: AgentRole): StubResponse {
         "I cannot quarantine USB devices directly. HIGH-risk action queued for HITL approval. Review in the Approvals Queue.",
       proposeActionType: "quarantine_usb",
     };
-  if (/block.*(url|website|domain)/.test(p))
-    return {
-      text:
-        "Modifying the enforced blocklist is a HIGH-risk action. I have queued the proposal for your review.",
-      proposeActionType: "enforce_blocklist",
-    };
+  if (/\bblock\b/.test(p) && !/\bunblock\b/.test(p)) {
+    // The site to block, taken from the request ("block example.org", "block https://x.y/z").
+    const site = p.match(/(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?:[/:?#]\S*)?/i)?.[1];
+    if (site) {
+      return {
+        text: `Blocking ${site} for the lab is a HIGH-risk action. I have queued it for review in the Approvals Queue.`,
+        proposeActionType: "enforce_blocklist",
+        actionPayload: { domain: site, reason: "admin_request" },
+      };
+    }
+    if (/(url|website|site|domain)/.test(p)) {
+      return { text: "Which site should be blocked? Include its address, for example: block example.org." };
+    }
+  }
   if (/summari[sz]e.*audit|audit.*summary/.test(p))
     return {
       text:

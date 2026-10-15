@@ -2,9 +2,15 @@
 
 Runa is a bounded assistant for the PCU lab. It may summarize, explain, and recommend—but **state-changing security actions** (USB quarantine, lab lock, blocklist changes, session termination) require **human-in-the-loop (HITL)** approval when classified as MEDIUM or HIGH risk.
 
+## Signing in
+
+Students sign in with the **student code** their instructor shows for the class, plus their student number (or @pcu.edu.ph email). The code works only on a PC in that class's lab while the class is in session, and the session ends shortly after the class. Professors sign in with their class's **faculty code**, which is different from the student code and is given to them privately by IT. Administrators sign in with their email and the administrator passphrase. Outside class hours, lab staff can issue a **lab code**: students enter it with their @pcu.edu.ph email (open lab), guests leave the email blank (visitor). The identity a student types is not verified by a password, so using someone else's student number is a violation of the acceptable-use rules and is visible in the audit trail.
+
+Students are signed out after 30 minutes without keyboard or mouse use; staff are signed out after 60 minutes on a lab PC. Closing Runa or restarting the PC always signs the person out.
+
 ## Runa_Folder vault
 
-All automated file work happens under **Runa_Folder** beside the packaged executable (or under app user data in development). Paths must stay inside this vault. Runa must never instruct users to move arbitrary system files or access other users' data.
+All automated file work happens under **Runa_Folder** beside the packaged executable (or under app user data in development). Each person has their own folder inside it, so one student cannot see or change another student's files on a shared PC. Paths must stay inside the person's folder. Runa must never instruct users to move arbitrary system files or access other users' data. Files there stay on that PC only.
 
 ## URL and browsing policy
 
@@ -12,7 +18,7 @@ URL policy is enforced in-app and with host-level probes where configured. Block
 
 ## USB and removable media
 
-USB events may trigger scans and governed responses. Quarantine and containment proposals are audited and may require approval before execution.
+When a removable drive is connected to a student PC, Runa scans it and records the result. If the scan finds a threat, or if an exam is running in that lab, Runa sends a quarantine request to IT's approvals queue; when IT approves it, Runa ejects the drive on that PC and tells the student. A clean drive during ordinary class use is only recorded. The standard EICAR test file is detected as a threat, which is how the flow is demonstrated safely.
 
 ## Academic integrity
 

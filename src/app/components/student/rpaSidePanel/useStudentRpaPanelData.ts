@@ -4,12 +4,14 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
-import { listHistory, listPending } from "../../../agentic/approvalQueue";
+import { listAll } from "../../../agentic/approvalQueue";
 import type { ApprovalRequest } from "../../../agentic/types";
 import type { AuditRow } from "../../../agentic/types";
 import { useElectron } from "../../../ipc/useElectron";
+import { isPageHidden } from "../../../lib/visibility";
 
-const POLL_MS = 5000;
+/** The panel is a summary, not a live feed: every 30 s is enough and keeps cloud calls low (see docs). */
+const POLL_MS = 30_000;
 
 export interface StudentRpaPanelData {
   pendingForStudent: ApprovalRequest[];
@@ -44,11 +46,12 @@ export function useStudentRpaPanelData(studentId: string): StudentRpaPanelData {
     }
 
     try {
-      const [pending, history, auditRows] = await Promise.all([
-        listPending(),
-        listHistory(60),
-        api.audit.list(100),
-      ]);
+      const [all, auditRows] = await Promise.all([listAll(), api.audit.list(100)]);
+      const pending = all.filter((r) => r.status === "pending");
+      const history = all
+        .filter((r) => r.status !== "pending")
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 60);
 
       const minePending = pending.filter((r) => r.requesterId === sid && r.status === "pending");
       setPendingForStudent(minePending);
@@ -71,7 +74,7 @@ export function useStudentRpaPanelData(studentId: string): StudentRpaPanelData {
 
   useEffect(() => {
     void refresh();
-    const t = window.setInterval(() => void refresh(), POLL_MS);
+    const t = window.setInterval(() => { if (!isPageHidden()) void refresh(); }, POLL_MS);
     return () => window.clearInterval(t);
   }, [refresh]);
 

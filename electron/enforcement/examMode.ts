@@ -22,7 +22,11 @@ export interface ExamState {
 }
 
 export interface ClipboardLike {
-  availableFormats(): string[];
+  /**
+   * The kinds of data on the clipboard (MIME types), never the data itself. Electron's clipboard
+   * answers asynchronously (since Electron 44); a synchronous answer is accepted too.
+   */
+  availableFormats(): string[] | Promise<string[]>;
   clear(): void;
 }
 
@@ -176,12 +180,32 @@ export function createExamModeController(opts: ExamModeControllerOptions): ExamM
       setActive(false);
       return;
     }
-    let formats: string[];
+    // One question in flight at a time: an asynchronous clipboard is not asked again until it answers.
+    if (probing) return;
+    let formats: string[] | Promise<string[]>;
     try {
       formats = opts.clipboard.availableFormats();
     } catch {
       return;
     }
+    if (Array.isArray(formats)) {
+      blockIfFilled(formats);
+      return;
+    }
+    probing = true;
+    formats
+      .then((f) => {
+        if (active && !stopped) blockIfFilled(f);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        probing = false;
+      });
+  }
+
+  let probing = false;
+
+  function blockIfFilled(formats: string[]): void {
     if (formats.length === 0) return;
     try {
       opts.clipboard.clear();

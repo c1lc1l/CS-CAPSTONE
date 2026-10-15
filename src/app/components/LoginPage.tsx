@@ -47,6 +47,7 @@ export function LoginPage() {
   const [passphrase, setPassphrase] = useState("");
 
   const [code, setCode] = useState("");
+  const [labEmail, setLabEmail] = useState("");
   const [showVisitor, setShowVisitor] = useState(false);
 
   // Why the person arrived here without asking to (idle sign-out, expired session).
@@ -105,7 +106,7 @@ export function LoginPage() {
   };
   const submitVisitor = (e: React.FormEvent) => {
     e.preventDefault();
-    void run(() => api.auth.codeLogin(code));
+    void run(() => api.auth.codeLogin(code, labEmail.trim()));
   };
 
   const signInWithGoogle = async () => {
@@ -389,11 +390,11 @@ export function LoginPage() {
                     style={{ background: "#0f1a2a", fontSize: "10px", fontFamily: MONO }}
                   >
                     <KeyRound size={13} />
-                    I'm a visitor with an access code
+                    Open lab or visitor: I have a lab code
                   </button>
                 ) : (
                   <form onSubmit={submitVisitor} className="space-y-2">
-                    <Label>Visitor access code</Label>
+                    <Label>Lab code (from lab staff)</Label>
                     <input
                       autoFocus
                       value={code}
@@ -403,6 +404,16 @@ export function LoginPage() {
                       maxLength={6}
                       className="w-full rounded-sm px-4 py-3 text-[#c5d5ea] placeholder-[#2e4060] border outline-none tracking-[0.4em] text-center"
                       style={{ ...inputStyle, fontSize: "16px" }}
+                    />
+                    <Label>Your @pcu.edu.ph email (students; leave blank if you are a visitor)</Label>
+                    <input
+                      type="email"
+                      value={labEmail}
+                      onChange={(e) => setLabEmail(e.target.value)}
+                      placeholder="name@pcu.edu.ph"
+                      autoComplete="off"
+                      className="w-full rounded-sm px-3 py-2.5 text-[#c5d5ea] placeholder-[#2e4060] border outline-none"
+                      style={{ ...inputStyle, fontSize: "13px" }}
                     />
                     <button
                       type="submit"

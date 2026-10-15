@@ -17,6 +17,13 @@ export const CONTAINMENT_ACTIONS: ReadonlySet<string> = new Set([
   "wipe_terminal",
 ]);
 
+/**
+ * Actions that run on another machine only when they name it (a student or a PC). Unaddressed, they
+ * run where they were approved. A USB quarantine raised by a student PC names that PC, so the drive is
+ * ejected there; one raised for the administrator's own USB port runs on the administrator's machine.
+ */
+export const TARGETED_ONLY_ACTIONS: ReadonlySet<string> = new Set(["quarantine_usb"]);
+
 export interface DispatchableRequest {
   requesterId: string;
   requesterRole: string;
@@ -32,7 +39,8 @@ export function dispatchTargetFor(req: DispatchableRequest): DispatchTarget | nu
   if (type.startsWith("runa_") && req.requesterRole === "student") {
     return { kind: "user", userId: req.requesterId };
   }
-  if (!CONTAINMENT_ACTIONS.has(type)) return null;
+  const targetedOnly = TARGETED_ONLY_ACTIONS.has(type);
+  if (!CONTAINMENT_ACTIONS.has(type) && !targetedOnly) return null;
 
   const targetUserId = typeof payload?.targetUserId === "string" ? payload.targetUserId.trim() : "";
   if (targetUserId) return { kind: "user", userId: targetUserId };
@@ -43,6 +51,7 @@ export function dispatchTargetFor(req: DispatchableRequest): DispatchTarget | nu
     return { kind: "station", hostname: targetHostname, label };
   }
 
+  if (targetedOnly) return null;
   const labId = String(payload?.labId ?? "08").trim() || "08";
   return { kind: "lab", comlabId: labId };
 }

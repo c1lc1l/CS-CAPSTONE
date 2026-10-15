@@ -25,6 +25,25 @@ export function Root() {
   const [ready, setReady] = useState(false);
   /** Seconds until an idle student is signed out, while the warning is showing. */
   const [idleLeft, setIdleLeft] = useState<number | null>(null);
+  /** Minutes this PC's clock is off from the server's, when more than two. */
+  const [clockOffMin, setClockOffMin] = useState<number | null>(null);
+
+  // Attendance times and the class schedule are read on this PC's clock, so a wrong clock is worth a warning.
+  useEffect(() => {
+    let alive = true;
+    const look = async () => {
+      const c = await api.clock.status().catch(() => null);
+      if (!alive || !c || !c.known) return;
+      const minutes = Math.round(c.offsetMs / 60_000);
+      setClockOffMin(Math.abs(minutes) >= 2 ? minutes : null);
+    };
+    void look();
+    const t = setInterval(() => void look(), 60_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [api]);
 
   useEffect(() => {
     let cancelled = false;
@@ -119,6 +138,16 @@ export function Root() {
 
   return (
     <div className="h-full min-h-0 flex flex-col">
+      {clockOffMin !== null && (
+        <div
+          role="alert"
+          className="shrink-0 px-5 py-1.5 text-center"
+          style={{ background: "#2a1418", borderBottom: "1px solid #e05c6a66", color: "#f2a3ab", fontSize: "11px", fontFamily: "'Share Tech Mono', monospace" }}
+        >
+          This PC&apos;s clock is about {Math.abs(clockOffMin)} minute{Math.abs(clockOffMin) === 1 ? "" : "s"}{" "}
+          {clockOffMin > 0 ? "behind" : "ahead of"} the correct time. Attendance times and class schedules need a correct clock. Tell lab staff.
+        </div>
+      )}
       {idleLeft !== null && (
         <div
           role="alert"

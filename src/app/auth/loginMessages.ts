@@ -16,6 +16,7 @@ const MESSAGES: Record<string, string> = {
   not_configured: "Google sign-in is not turned on for this server.",
   browser_failed: "Could not open a browser window for sign-in.",
   cloud_unreachable: "Cannot reach the Runa server. Check the network and try again.",
+  server_busy: "The Runa server is busy right now. Wait a few seconds and try again.",
   unassigned_pc: "This PC has not been assigned to a lab yet. Ask lab staff to assign it before you sign in.",
 
   // The cloud (aws/lambda/runa_policy_handler.py)

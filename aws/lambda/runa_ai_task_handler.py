@@ -1,3 +1,4 @@
+import hmac
 import json
 import logging
 import os
@@ -7,6 +8,10 @@ from urllib import error, parse, request
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
 DEMO_SHARED_TOKEN = os.environ.get("DEMO_SHARED_TOKEN", "").strip()
+# The same shared key as the other Runa Lambdas (one, or several separated by commas). The desktop's
+# sidecar sends it as x-runa-key. Without a key configured this function refuses every request, so the
+# Groq key behind it cannot be used by anyone who finds the URL.
+RUNA_API_KEY = os.environ.get("RUNA_API_KEY", "").strip()
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 MAX_HISTORY_TURNS = 24
 MAX_TOOL_SPECS = 16
@@ -28,11 +33,25 @@ def _resp(status_code: int, body: dict):
         "headers": {
             "Content-Type": "application/json",
             "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Headers": "content-type,x-api-key",
+            "Access-Control-Allow-Headers": "content-type,x-api-key,x-runa-key",
             "Access-Control-Allow-Methods": "POST,OPTIONS",
         },
         "body": json.dumps(body),
     }
+
+
+def _check_caller(headers):
+    """None if the caller holds a configured key, else (status, error). Fails closed when no key is set."""
+    h = {str(k).lower(): str(v) for k, v in headers.items()}
+    keys = [k.strip() for k in RUNA_API_KEY.split(",") if k.strip()]
+    if DEMO_SHARED_TOKEN:
+        keys.append(DEMO_SHARED_TOKEN)
+    if not keys:
+        return (500, "server_not_configured")
+    supplied = [h.get("x-runa-key", ""), h.get("x-api-key", "")]
+    # Every comparison runs, so timing does not reveal which key (if any) matched.
+    hits = [hmac.compare_digest(s.encode("utf-8"), k.encode("utf-8")) for s in supplied if s for k in keys]
+    return None if any(hits) else (401, "unauthorized")
 
 
 def _kb_supabase_headers():
@@ -206,11 +225,10 @@ def lambda_handler(event, _context):
         log.info("request_options request_id=%s", request_id)
         return _resp(200, {"ok": True})
 
-    headers = event.get("headers") or {}
-    incoming_key = headers.get("x-api-key") or headers.get("X-Api-Key") or ""
-    if DEMO_SHARED_TOKEN and incoming_key != DEMO_SHARED_TOKEN:
-        log.warning("request_unauthorized request_id=%s", request_id)
-        return _resp(401, {"ok": False, "error": "unauthorized"})
+    denied = _check_caller(event.get("headers") or {})
+    if denied:
+        log.warning("request_refused request_id=%s reason=%s", request_id, denied[1])
+        return _resp(denied[0], {"ok": False, "error": denied[1]})
 
     if not GROQ_API_KEY:
         log.error("missing_groq_api_key request_id=%s", request_id)
@@ -375,6 +393,19 @@ def lambda_handler(event, _context):
             },
         )
     except Exception as exc:
+        if "groq_http_429" in str(exc):
+            # Too many requests at once for the AI provider's plan: say so plainly; the student can retry.
+            log.warning("request_busy request_id=%s", request_id)
+            return _resp(
+                200,
+                {
+                    "ok": True,
+                    "busy": True,
+                    "response": "The assistant is busy right now because many people are asking at once. Please try again in a minute.",
+                    "source": "lambda",
+                    "model": GROQ_MODEL,
+                },
+            )
         log.exception("request_fallback request_id=%s error=%s", request_id, str(exc))
         return _resp(
             200,

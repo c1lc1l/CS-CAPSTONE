@@ -1,115 +1,62 @@
-# PCU Lab Portal – Desktop Application
+# Runa – PCU Lab Portal
 
-Electron + React + TypeScript desktop shell for the PCU Lab Portal,
-as described in the Agentic RPA thesis tech stack.
+Electron + React + TypeScript desktop app for PCU-Dasmariñas computer labs: class attendance by sign-in, exam-mode copy-paste lock, USB and blocked-site enforcement, a behavioural risk model, a bounded AI assistant, and a human-approval queue for containment actions. Shared state lives in Supabase behind AWS Lambdas.
 
 ---
 
 ## Architecture
 
 ```
-pcu-lab-portal/
-├── electron/           ← Electron MAIN process (Node.js)
-│   ├── main.ts         – Window creation, tray, IPC handlers, Python launcher
-│   ├── preload.ts      – Safe contextBridge API exposed to renderer
-│   └── db.ts           – better-sqlite3 schema + helpers
-│
-├── python-service/
-│   └── service.py      – Flask microservice: ClamAV, USB, Groq AI
-│
-├── src/
-│   ├── app/
-│   │   ├── App.tsx                     – Root layout (TitleBar + Router)
-│   │   ├── routes.ts                   – React Router config
-│   │   ├── components/
-│   │   │   ├── TitleBar.tsx            – Custom frameless window chrome
-│   │   │   ├── LoginPage.tsx           – (unchanged from zip)
-│   │   │   ├── Dashboard.tsx           – (unchanged)
-│   │   │   └── ...                     – all other existing components
-│   │   └── ipc/
-│   │       └── useElectron.ts          – React hooks for window.electronAPI
-│   └── types/
-│       └── electron.d.ts               – Global TypeScript types for the API
-│
-├── vite.config.mjs         – Renderer build (base: "./"; adds a Content-Security-Policy to the packaged app)
-├── tsconfig.json           – Renderer TypeScript
-├── tsconfig.electron.json  – Main/preload TypeScript (CommonJS)
-└── package.json            – All deps + electron-builder config
+electron/              Main process: window, tray, IPC, sign-in, session watchdog, enforcement, cloud calls
+  main.ts              Everything that talks to the cloud or the OS
+  preload.ts           The only API the renderer gets (window.electronAPI)
+  packagedConfig.ts    Settings built into the exe (shared key, AI URL) from runa.config.json
+  auth/                Session policy (expiry, idle sign-out, sign-in gate) and the dormant Google flow
+  enforcement/         Exam mode, clipboard history, station designation, dispatch targets, browser/USB probes
+python-service/
+  service.py           Local sidecar (Flask): USB and file scans, URL and session models, AI proxy
+  enforcement/         Browser-history probe (Chrome, Edge, Brave, Firefox), USB mount scan
+src/app/               Renderer (React): login, student / faculty / admin dashboards, attendance logic
+aws/lambda/            Cloud: audit, policy (sign-in), approvals, AI task. Tests in test_lambdas.py
+aws/supabase/          Migrations 001-011 and the one-file bundle ALL_MIGRATIONS.sql
+ml/                    Behavioural and URL models, training, field evaluation
+docs/                  DEPLOYMENT_CHECKLIST.md, FIELD_TEST_PROTOCOL.md, LAB_TESTING_GUIDEBOOK.md, KNOWLEDGE_BASE_SETUP.md
+scripts/               Test runner, SQL bundle, Lambda packaging, build-config check
 ```
 
 ---
 
 ## Prerequisites
 
-- **Node.js v22+** (bundled in Electron, but needed for build tools)
-- **pnpm** (or npm/yarn – update scripts accordingly)
-- **Python 3.12** with pip
-- **ClamAV** installed (optional for dev; required for production)
-
----
-
-## Setup
-
-### 1. Install Node dependencies
-
-```bash
-pnpm install
-# or: npm install
-```
-
-### 2. Install Python dependencies
-
-```bash
-cd python-service
-pip install flask groq boto3 python-clamd watchdog requests pyusb
-# For Windows USB scanning:
-# pip install pywinusb
-```
-
-### 3. Configure AI Lambda URL
-
-```bash
-# Lambda Function URL (required for AI)
-AI_LAMBDA_URL=https://<your-lambda-id>.lambda-url.<region>.on.aws/
-```
+- **Node.js 22+** and npm
+- **Python 3.12** with pip (for the sidecar and the Lambda tests)
+- Windows 10/11 for the lab PCs (the enforcement features are Windows-oriented)
 
 ---
 
 ## Development
 
 ```bash
-# Terminal 1 – Vite dev server (renderer)
-pnpm dev:vite
-
-# Terminal 2 – Wait for Vite then launch Electron
-pnpm electron-wait-vite
-
-# Or use the combined command (requires concurrently):
-pnpm dev
+npm install
+pip install -r python-service/requirements-sidecar.txt
+copy .env.example .env      # development only: RUNA_API_KEY and AI_LAMBDA_URL for your test server
+npm run dev                 # Vite + Electron with hot reload for the renderer
 ```
 
-The app opens in a frameless Electron window pointing at `http://localhost:5173`.
-Hot-reload works for React components; changes to `electron/main.ts` require
-restarting Electron.
+Changes to `electron/*.ts` need an Electron restart. `npm test` runs every suite (see **Tests**).
 
 ---
 
-## Production Build
+## Production build
 
 ```bash
-# 1. Bundle Python service to a standalone exe (Windows)
-cd python-service
-pip install pyinstaller
-pyinstaller --onefile service.py
-# Output: python-service/dist/service.exe
-
-# 2. Build renderer + compile Electron main/preload
-pnpm build
-
-# 3. Package into installer
-pnpm build:win
-# Output: release/PCU Lab Portal Setup x.x.x.exe
+copy runa.config.example.json runa.config.json   # put the server's RUNA_API_KEY and the AI URL in it (git-ignored)
+npm run build:sidecar                            # bundles the Python sidecar
+npm test
+npm run build:win                                # checks runa.config.json, then builds release/PCU Lab Portal <version>.exe
 ```
+
+The exe is self-contained: lab PCs need nothing else (no `.env`). Deployment, server settings and first-run steps: [docs/DEPLOYMENT_CHECKLIST.md](docs/DEPLOYMENT_CHECKLIST.md).
 
 ---
 
@@ -140,7 +87,6 @@ window.electronAPI.window.maximize()
 window.electronAPI.window.close()
 
 // Python microservice
-await window.electronAPI.python.call('/scan-file', { path: 'C:/...' })
 await window.electronAPI.python.call('/ai-task', { prompt: 'Summarize sessions' })
 await window.electronAPI.python.call('/scan-usb')
 
@@ -165,10 +111,10 @@ function MyComponent() {
     win.close()
   }
 
-  const scanFile = async (path: string) => {
-    const result = await call('/scan-file', { path })
-    if (!result.ok || !result.data?.clean) {
-      alert('Threat detected!')
+  const checkUrl = async (url: string) => {
+    const result = await call('/analyze-url', { url })
+    if (result.ok && result.data?.suspicious) {
+      alert('This site looks suspicious.')
     }
   }
 }
@@ -181,19 +127,13 @@ function MyComponent() {
 | Endpoint       | Method | Payload              | Returns                       |
 |----------------|--------|----------------------|-------------------------------|
 | `/health`      | GET    | —                    | `{ status, clamd, usb }`      |
-| `/scan-file`   | POST   | `{ path }`           | `{ clean, threat, sha256 }`   |
 | `/scan-usb`    | POST   | —                    | `{ devices[], count }`        |
 | `/analyze-url` | POST   | `{ url }`            | `{ suspicious, score }`       |
 | `/ai-task`     | POST   | `{ prompt, system?, role?, tools?, history?, maxTokens?, temperature? }` | `{ ok, response, source, model, inputTokens, outputTokens, totalTokens, updatedHistory }`  |
 
-AI provider path uses **Lambda URL proxy only** for the desktop app.
+The sidecar reaches the AI only through the AI Lambda, sending the shared key; the Groq key never leaves AWS.
 
-For easiest local setup, copy root `.env.example` to `.env` (project root). Electron now auto-loads root `.env` on startup.
-
-```bash
-copy .env.example .env
-npm run dev
-```
+For development, a `.env` in the project root overrides the built-in settings (see **Development**).
 
 ## AI Provider Setup
 
@@ -228,17 +168,6 @@ npm test      # compiles the main process, then runs every suite (about 25) and 
 The suites include real Postgres (an in-process WASM Postgres runs the migrations), the Lambda handlers with the database mocked, a fake Google for the sign-in flow, the attendance rules shared by the app and the cloud, and contract tests between the desktop and the Lambdas.
 
 Full steps: [docs/DEPLOYMENT_CHECKLIST.md](docs/DEPLOYMENT_CHECKLIST.md) and [aws/lambda/README.md](aws/lambda/README.md).
-Field testing: [docs/FIELD_TEST_PROTOCOL.md](docs/FIELD_TEST_PROTOCOL.md).
+Field testing: [docs/FIELD_TEST_PROTOCOL.md](docs/FIELD_TEST_PROTOCOL.md). Guide for the testers in the lab (download, sign-in, troubleshooting): [docs/LAB_TESTING_GUIDEBOOK.md](docs/LAB_TESTING_GUIDEBOOK.md). The tested build is on the repo's **Releases** page (Latest).
 
 When the cloud is unreachable the app keeps working from a local cache for the blocklist, the audit log (hash-chained locally), approvals and attendance check-ins (which sync later). Sign-in, classes, rosters, station assignment and exam mode need the cloud; a PC keeps the last exam-mode state it saw, and it still expires at its end time.
-
----
-
-## Thesis Development Timeline Mapping
-
-| Phase | Weeks | Files to work on |
-|-------|-------|-----------------|
-| Month 1 – Core | 1-4 | `electron/main.ts`, `electron/db.ts`, `LoginPage.tsx`, `TitleBar.tsx` |
-| Month 2 – Security | 5-8 | `python-service/service.py` (ClamAV, USB), AWS Cognito in `main.ts` |
-| Month 3 – Agentic AI | 9-12 | `/ai-task` endpoint, AI chat UI components, `AppWindows.tsx` |
-| Month 4 – Polish | 13-16 | `electron-builder` config, auto-start, QuickSight reports |

@@ -6,6 +6,7 @@ import { useAdminLab } from "../context/AdminLabContext";
 import { logAudit, proposeAction } from "../agentic/approvalQueue";
 import { useLivePresence } from "../hooks/useLivePresence";
 import { isCriticalEvent } from "../lib/criticalEvents";
+import { inLab, latestStudentUsb } from "../lib/usbTimeline";
 import { COMLAB_DEFINITIONS, getComlab, type ComlabId } from "../data/comlabs";
 import { buildLabTiles, findMultiPcAccounts } from "../lib/labStatus";
 import type { ElectronStationRecord } from "../../types/electron";
@@ -18,6 +19,7 @@ import { POLICY_BASIS, behaviorForFeatures, describePolicyBasis } from "../const
 import { usePolicyAdoption } from "../hooks/usePolicyAdoption";
 import type { ElectronClassRow } from "../../types/electron";
 import { ADMIN_FONT_MONO, ADMIN_FONT_SANS, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "./admin/adminUiTokens";
+import { isPageHidden } from "../lib/visibility";
 
 const MONO = ADMIN_FONT_MONO;
 const GROTESK = ADMIN_FONT_SANS;
@@ -90,6 +92,8 @@ interface PresenceAuditRow {
   actorUserId: string;
   actorRole?: string;
   detail?: string;
+  /** "<hostname>@<comlab>" of the PC that wrote the row */
+  workstationId?: string;
 }
 interface LiveStudentPresence {
   userId: string;
@@ -120,6 +124,9 @@ export function LabMonitoringPanel() {
 
   const labDef = getComlab(activeTab);
   const [stations, setStations] = useState<ElectronStationRecord[]>([]);
+  /** Read by the audit poll without restarting it whenever the stations list refreshes. */
+  const stationsRef = useRef<ElectronStationRecord[]>([]);
+  stationsRef.current = stations;
   const [recentWarning, setRecentWarning] = useState<string | null>(null);
 
   const [showAlert, setShowAlert] = useState(true);
@@ -147,6 +154,8 @@ export function LabMonitoringPanel() {
     actionNote: "Waiting for USB event.",
   });
   const seenUsbSignaturesRef = useRef<Set<string>>(new Set());
+  /** Time of the student-PC USB event the timeline last showed, so an older one never replaces a newer one. */
+  const studentUsbShownAtRef = useRef(0);
   const usbBaselineReadyRef = useRef(false);
 
   const refreshQuarantinedUsb = useCallback(async () => {
@@ -228,7 +237,7 @@ export function LabMonitoringPanel() {
       }
     };
     void load();
-    const t = setInterval(() => void load(), 15_000);
+    const t = setInterval(() => { if (!isPageHidden()) void load(); }, 15_000);
     return () => {
       alive = false;
       clearInterval(t);
@@ -271,7 +280,10 @@ export function LabMonitoringPanel() {
         const rows = (await api.audit.list(200, { excludeTypes: ["presence_heartbeat"] })) as PresenceAuditRow[];
         if (!alive) return;
         const latest = rows.find((r) => {
-          if (!isCriticalEvent(r) || !r.detail) return false;
+          if (!isCriticalEvent(r)) return false;
+          // Student PCs stamp their rows with "<hostname>@<lab>"; older rows named the lab in their detail.
+          if (inLab(r, activeTab)) return true;
+          if (!r.detail) return false;
           try {
             const parsed = JSON.parse(r.detail) as Record<string, unknown>;
             return parsed.labId === activeTab || parsed.lab === activeTab || parsed.comlab === activeTab || parsed.comlabId === activeTab;
@@ -280,12 +292,41 @@ export function LabMonitoringPanel() {
           }
         });
         setRecentWarning(latest ? latest.eventType.replaceAll("_", " ") : null);
+
+        // USB activity on the lab's student PCs drives the same Perception -> Reasoning -> Action timeline
+        // as a USB in this PC's own port.
+        const hostLabels = new Map(stationsRef.current.map((st) => [st.hostname.toLowerCase(), st.workstationLabel]));
+        const usb = latestStudentUsb(rows, activeTab, (h) => hostLabels.get(h.toLowerCase()), Date.now());
+        if (usb && usb.scannedAt >= studentUsbShownAtRef.current) {
+          const fmt = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+          if (usb.threats > 0 && usb.scannedAt > studentUsbShownAtRef.current) {
+            pushToast(`USB threat on ${usb.pcLabel} (${usb.student}). Review it in Approvals.`, "warn");
+          }
+          studentUsbShownAtRef.current = usb.scannedAt;
+          setUsbTimeline({
+            visible: true,
+            deviceLabel: `${usb.pcLabel} · ${usb.student} · removable drive ${usb.roots.join(", ") || ""}`.trim(),
+            perception: "done",
+            reasoning: "done",
+            action: usb.outcome ? "done" : usb.proposal ? "active" : "done",
+            perceptionAt: fmt(usb.scannedAt),
+            reasoningAt: fmt(usb.scannedAt),
+            actionAt: usb.outcome ? fmt(usb.outcome.at) : usb.proposal ? fmt(usb.proposal.at) : undefined,
+            actionNote: usb.outcome
+              ? usb.outcome.message || (usb.outcome.ok ? "Drive ejected on the PC." : "The PC could not eject the drive.")
+              : usb.proposal
+                ? `Sent to IT for approval${usb.proposal.approvalId ? ` (#${usb.proposal.approvalId.slice(0, 8)})` : ""}. Approving ejects the drive on ${usb.pcLabel}.`
+                : usb.threats > 0
+                  ? "Threat found; waiting for the PC to file its request."
+                  : "Clean drive, no exam running: logged only.",
+          });
+        }
       } catch {
         if (alive) setRecentWarning(null);
       }
     };
     void look();
-    const t = setInterval(() => void look(), 15_000);
+    const t = setInterval(() => { if (!isPageHidden()) void look(); }, 15_000);
     return () => {
       alive = false;
       clearInterval(t);

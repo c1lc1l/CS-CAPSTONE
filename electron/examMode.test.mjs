@@ -123,6 +123,49 @@ await test("tick does nothing when exam mode is off", async () => {
   assert.equal(t.clip.clears, 0);
 });
 
+await test("an asynchronous clipboard (Electron 44) is cleared the same way, one question at a time", async () => {
+  const t = setup({ formats: ["text/plain"] });
+  let asked = 0;
+  // Swap in an async answer: the controller only knows the ClipboardLike interface.
+  const asyncClip = { formats: ["text/plain"], clears: 0 };
+  const ctl = createExamModeController({
+    getComlabId: () => "08",
+    getState: async () => examOn(t.clock.t),
+    getSession: () => ({ userId: "stu@x.ph" }),
+    clipboard: {
+      availableFormats: async () => {
+        asked += 1;
+        return asyncClip.formats;
+      },
+      clear: () => {
+        asyncClip.clears += 1;
+        asyncClip.formats = [];
+      },
+    },
+    logStructured: () => {},
+    notifyTray: () => {},
+    setQuitLocked: () => {},
+    now: () => t.clock.t,
+    auditEveryMs: 60_000,
+    autoStart: false,
+  });
+  await ctl.refresh();
+  const before = asked;
+  ctl.tick();
+  ctl.tick(); // still waiting for the answer to the first tick: not asked again
+  assert.equal(asked - before, 1);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(asyncClip.clears, 1, "the filled clipboard was cleared");
+  asyncClip.formats = ["image/png"]; // the student copies again
+  ctl.tick();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(asyncClip.clears, 2, "cleared again");
+  ctl.tick();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(asyncClip.clears, 2, "an empty clipboard is left alone");
+  ctl.stop();
+});
+
 await test("blocked-clipboard audit rows are rate limited and counted", async () => {
   const t = setup();
   t.setState(examOn(t.clock.t));

@@ -31,6 +31,7 @@ import { useNotificationContext } from "../providers/NotificationProvider";
 import { ADMIN_COMMAND_PANEL_CLASS, ADMIN_COMMAND_PANEL_STYLE, ADMIN_FONT_MONO, ADMIN_FONT_SANS } from "./admin/adminUiTokens";
 
 import { POLICY_BASIS, behaviorForEvent } from "../constants/policyMapping";
+import { isPageHidden } from "../lib/visibility";
 const MONO = ADMIN_FONT_MONO;
 const GROTESK = ADMIN_FONT_SANS;
 const AI_HEALTH_TTL_MS = 120_000;
@@ -219,7 +220,7 @@ export function SystemHealthWidget({
   useEffect(() => {
     if (!enabled) return;
     void fetchHealth();
-    const id = window.setInterval(() => void fetchHealth(), 30_000);
+    const id = window.setInterval(() => { if (!isPageHidden()) void fetchHealth(); }, 30_000);
     return () => window.clearInterval(id);
   }, [enabled, fetchHealth]);
 
@@ -386,7 +387,7 @@ export function AdminCommandCenter({
       }
     };
     void loadAudit();
-    const t = window.setInterval(() => void loadAudit(), 15_000);
+    const t = window.setInterval(() => { if (!isPageHidden()) void loadAudit(); }, 15_000);
     return () => {
       alive = false;
       window.clearInterval(t);
@@ -445,7 +446,7 @@ export function AdminCommandCenter({
       }
     };
     void load();
-    const t = window.setInterval(() => void load(), 30_000);
+    const t = window.setInterval(() => { if (!isPageHidden()) void load(); }, 30_000);
     return () => {
       alive = false;
       window.clearInterval(t);

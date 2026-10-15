@@ -16,6 +16,7 @@ import { useEffect } from "react";
 import { router } from "./routes";
 import { TitleBar } from "./components/TitleBar";
 import { ConsentGate } from "./components/ConsentGate";
+import { AppErrorBoundary } from "./components/ErrorScreens";
 import { NotificationProvider } from "./providers/NotificationProvider";
 import { PRESENCE_HEARTBEAT_INTERVAL_MS } from "./constants/presence";
 
@@ -93,14 +94,18 @@ export default function App() {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100vh" }}>
-      <TitleBar />
+      <AppErrorBoundary fallback={null}>
+        <TitleBar />
+      </AppErrorBoundary>
       <div style={{ flex: 1, overflow: "hidden" }}>
         <NotificationProvider>
           <RouterProvider router={router} />
         </NotificationProvider>
       </div>
       <Toaster richColors position="bottom-right" theme="dark" closeButton />
-      <ConsentGate />
+      <AppErrorBoundary fallback={null}>
+        <ConsentGate />
+      </AppErrorBoundary>
     </div>
   );
 }

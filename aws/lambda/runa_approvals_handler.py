@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import time
@@ -137,16 +138,43 @@ def _headers(prefer: str | None = None):
     return h
 
 
+# --- BEGIN RUNA HTTP (identical in every data handler; verified by test_lambdas.py) ---
+# One HTTPS connection per host is kept open across warm invocations, so each database call does not
+# pay for a new TLS handshake. Shorter calls mean fewer Lambda executions running at once, which
+# matters on an account limited to a few concurrent executions.
+_CONNECTIONS = {}
+
+
 def _http_json(method: str, url: str, payload=None, headers=None):
+    parts = parse.urlsplit(url)
+    path = parts.path + ("?" + parts.query if parts.query else "")
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    req = request.Request(url, data=data, method=method.upper(), headers=headers or {})
-    try:
-        with request.urlopen(req, timeout=20) as r:
-            raw = r.read().decode("utf-8") if r.length != 0 else ""
-            return json.loads(raw) if raw else None
-    except error.HTTPError as e:
-        detail = e.read().decode("utf-8", errors="ignore")
-        raise RuntimeError(f"supabase_http_{e.code}: {detail[:360]}")
+    hdrs = dict(headers or {})
+    if data is not None:
+        hdrs.setdefault("Content-Type", "application/json")
+    for attempt in range(2):
+        conn = _CONNECTIONS.get(parts.netloc)
+        reused = conn is not None
+        if conn is None:
+            conn = http.client.HTTPSConnection(parts.netloc, timeout=20)
+            _CONNECTIONS[parts.netloc] = conn
+        try:
+            conn.request(method.upper(), path, body=data, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="ignore")
+        except (http.client.HTTPException, OSError):
+            conn.close()
+            _CONNECTIONS.pop(parts.netloc, None)
+            # A kept-alive connection the server has since closed fails before the request is
+            # processed, so one retry on a fresh connection is safe. A fresh connection failing is real.
+            if reused and attempt == 0:
+                continue
+            raise
+        if resp.status >= 400:
+            raise RuntimeError(f"supabase_http_{resp.status}: {raw[:360]}")
+        return json.loads(raw) if raw else None
+    return None
+# --- END RUNA HTTP ---
 
 
 def _parse_event_body(event):

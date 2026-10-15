@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useElectron } from "../ipc/useElectron";
+import { isPageHidden } from "../lib/visibility";
 
 export type ThreatBand = "benign" | "suspicious" | "malicious";
 
@@ -74,7 +75,7 @@ export function useLivePresence(ids: string[]): LivePresence {
       }
     };
     void sync();
-    const t = setInterval(() => void sync(), 15_000);
+    const t = setInterval(() => { if (!isPageHidden()) void sync(); }, 15_000);
     return () => {
       alive = false;
       clearInterval(t);
