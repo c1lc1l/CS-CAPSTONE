@@ -1,0 +1,162 @@
+{
+  "purpose": "model selection re-run with the Random Forest as shipped (sprint task T-04)",
+  "generated_utc": "2026-10-27T13:02:49+00:00",
+  "environment": {
+    "python": "3.13.7",
+    "scikit_learn": "1.5.2",
+    "numpy": "2.3.2",
+    "pandas": "3.0.5"
+  },
+  "data": {
+    "file": "ml/url/data/urls.csv",
+    "sha256": "81446b3c30993d8f8104205cfff03fc4796d06173d70144c4845233ee93c5ebe",
+    "rows": 219043,
+    "features": 20
+  },
+  "split": {
+    "method": "GroupShuffleSplit by registrable domain",
+    "test_size": 0.2,
+    "random_state": 42,
+    "train": 170412,
+    "test": 48631,
+    "shared_domains": 0
+  },
+  "protocol_a": {
+    "description": "StratifiedGroupKFold(n_splits=3, shuffle=True, random_state=42) on the training split; F1-macro of each model's own predictions (as train_evaluate.py)",
+    "results": [
+      {
+        "model": "Random Forest (shipped, calibrated)",
+        "f1_macro_mean": 0.8129,
+        "f1_macro_std": 0.011,
+        "fold_1": 0.8141,
+        "fold_2": 0.8257,
+        "fold_3": 0.799
+      },
+      {
+        "model": "Random Forest (shipped configuration)",
+        "f1_macro_mean": 0.812,
+        "f1_macro_std": 0.0081,
+        "fold_1": 0.8123,
+        "fold_2": 0.8217,
+        "fold_3": 0.8019
+      },
+      {
+        "model": "Logistic Regression",
+        "f1_macro_mean": 0.8025,
+        "f1_macro_std": 0.0055,
+        "fold_1": 0.803,
+        "fold_2": 0.809,
+        "fold_3": 0.7955
+      },
+      {
+        "model": "Random Forest (original, unregularised)",
+        "f1_macro_mean": 0.7934,
+        "f1_macro_std": 0.0083,
+        "fold_1": 0.795,
+        "fold_2": 0.8027,
+        "fold_3": 0.7826
+      },
+      {
+        "model": "Decision Tree",
+        "f1_macro_mean": 0.776,
+        "f1_macro_std": 0.0101,
+        "fold_1": 0.7803,
+        "fold_2": 0.7857,
+        "fold_3": 0.7621
+      },
+      {
+        "model": "Naive Bayes",
+        "f1_macro_mean": 0.688,
+        "f1_macro_std": 0.0113,
+        "fold_1": 0.7028,
+        "fold_2": 0.6859,
+        "fold_3": 0.6754
+      }
+    ]
+  },
+  "protocol_b": {
+    "description": "each model wrapped in CalibratedClassifierCV(isotonic, cv=3, ensemble=False), fitted on the training split, scored on the domain-separated hold-out at threshold 0.7",
+    "results": [
+      {
+        "model": "Logistic Regression",
+        "roc_auc": 0.8861,
+        "pr_auc": 0.8948,
+        "precision_at_0.7": 0.9675,
+        "recall_at_0.7": 0.6329,
+        "f1_at_0.7": 0.7652,
+        "f1_macro_at_0.5": 0.8462,
+        "brier": 0.1141,
+        "tp_at_0.7": 13592,
+        "fp_at_0.7": 456,
+        "fn_at_0.7": 7885,
+        "tn_at_0.7": 26698
+      },
+      {
+        "model": "Decision Tree",
+        "roc_auc": 0.818,
+        "pr_auc": 0.7843,
+        "precision_at_0.7": 0.9081,
+        "recall_at_0.7": 0.6583,
+        "f1_at_0.7": 0.7633,
+        "f1_macro_at_0.5": 0.8115,
+        "brier": 0.1426,
+        "tp_at_0.7": 14138,
+        "fp_at_0.7": 1431,
+        "fn_at_0.7": 7339,
+        "tn_at_0.7": 25723
+      },
+      {
+        "model": "Random Forest (shipped configuration)",
+        "roc_auc": 0.8956,
+        "pr_auc": 0.9043,
+        "precision_at_0.7": 0.9704,
+        "recall_at_0.7": 0.6217,
+        "f1_at_0.7": 0.7579,
+        "f1_macro_at_0.5": 0.8386,
+        "brier": 0.1134,
+        "tp_at_0.7": 13353,
+        "fp_at_0.7": 408,
+        "fn_at_0.7": 8124,
+        "tn_at_0.7": 26746
+      },
+      {
+        "model": "Naive Bayes",
+        "roc_auc": 0.8539,
+        "pr_auc": 0.8417,
+        "precision_at_0.7": 0.9437,
+        "recall_at_0.7": 0.5506,
+        "f1_at_0.7": 0.6954,
+        "f1_macro_at_0.5": 0.8115,
+        "brier": 0.1373,
+        "tp_at_0.7": 11825,
+        "fp_at_0.7": 706,
+        "fn_at_0.7": 9652,
+        "tn_at_0.7": 26448
+      }
+    ]
+  },
+  "shipped_model_reproduces_recorded_metrics": true,
+  "shipped_vs_recorded": {
+    "roc_auc": {
+      "now": 0.8956,
+      "recorded": 0.8956
+    },
+    "pr_auc": {
+      "now": 0.9043,
+      "recorded": 0.9043
+    },
+    "precision_at_0.7": {
+      "now": 0.9704,
+      "recorded": 0.9704
+    },
+    "recall_at_0.7": {
+      "now": 0.6217,
+      "recorded": 0.6217
+    },
+    "f1_at_0.7": {
+      "now": 0.7579,
+      "recorded": 0.7579
+    }
+  },
+  "runtime_seconds": 181.4
+}

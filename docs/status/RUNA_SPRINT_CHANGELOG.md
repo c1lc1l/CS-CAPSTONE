@@ -10,7 +10,8 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 | CL-002 | 2026-10-27 | T-01 local approval authorization defect | `045b162` | 33 suites passed (250 JS, 196 Python) |
 | CL-003 | 2026-10-27 | T-13 local audit attribution guard | `32c94f9` | 34 suites passed (267 JS, 196 Python) |
 | CL-004 | 2026-10-27 | T-02 audit data minimization | `7a912be` | 35 suites passed (277 JS, 196 Python); renderer type check clean |
-| CL-005 | 2026-10-27 | T-07 reproducible evidence reports (tooling) | see entry | 36 suites passed (281 JS, 196 Python) |
+| CL-005 | 2026-10-27 | T-07 reproducible evidence reports (tooling) | `6fc3279` | 36 suites passed (281 JS, 196 Python) |
+| CL-006 | 2026-10-27 | T-04 URL model selection re-run with the shipped forest | see entry | offline ML run, reproduced twice; app code unchanged |
 
 ---
 
@@ -122,5 +123,27 @@ Test counts are taken from the `npm test` output of the commit named in the entr
   - `docs/evidence/field/README.md` (new): states that no field data exists and what each authorized test day must add
   - `docs/evidence/limitations.md` (new): 17 observed limitations, each with how it was observed and its status
 - **Tests:** `npm test`: **36 of 36 suites passed** in 28.5 s (run while the T-04 model comparison used the CPU); 281 JavaScript tests and 196 Python tests, 0 failures. New "evidence report parser" suite: 4 passed. `node scripts/evidence_report.mjs bogus` prints usage and exits 2.
-- **Chapter 4 evidence:** the generated files themselves (first run recorded in CL-007).
-- **Commit:** pending (recorded in CL-006)
+- **Chapter 4 evidence:** the generated files themselves (first run recorded in a later entry).
+- **Commit:** `6fc3279`
+
+---
+
+## CL-006: URL model selection re-run with the forest as shipped (T-04, P0)
+
+- **Date:** 2026-10-27
+- **Why:** `ml/url/README.md` said the Random Forest vs Logistic Regression comparison had used an unregularised forest and must be re-run with the deployed configuration before Chapter 4 says anything about why Random Forest was chosen.
+- **Files:**
+  - `ml/url/compare_deploy_baselines.py` (new): identical domain-separated split (GroupShuffleSplit, seed 42; 0 shared domains re-checked); protocol A = the original grouped 3-fold CV with the shipped forest added; protocol B = every model calibrated like the shipped one and scored on the hold-out at 0.7, with confusion counts. Writes new files only.
+  - `ml/url/reports/baseline_comparison_deploy_cv.csv`, `..._holdout.csv`, `baseline_comparison_deploy.json` (new)
+  - `ml/url/README.md`: the "Open question" replaced by the results and what they do and do not support; the old table kept and scoped to the unregularised forest
+- **Verification (offline, sidecar environment: Python 3.12 venv, scikit-learn 1.5.2):**
+  - The earlier table reproduces exactly: Logistic Regression 0.8025, unregularised forest 0.7934, Decision Tree 0.7760, Naive Bayes 0.6880.
+  - The shipped forest reproduces `deploy_model_comparison.json` on the hold-out (ROC-AUC 0.8956, precision 0.9704, recall 0.6217, F1 0.7579).
+  - Two runs (193.7 s and 181.4 s) gave identical results. Confusion counts reconcile with the reported precision and recall (TP 13,353, FP 408, FN 8,124, TN 26,746; 48,631 hosts).
+- **Result:**
+  - Protocol A: shipped forest F1-macro 0.8120 ± 0.0081 (0.8129 ± 0.0110 calibrated) vs Logistic Regression 0.8025 ± 0.0055; the forest is higher in all three folds; the margin is about one standard deviation.
+  - Protocol B: the forest has the best ROC-AUC, PR-AUC, precision and Brier score and the fewest false blocks; Logistic Regression has a slightly higher F1 at 0.7 (0.7652 vs 0.7579) through higher recall.
+  - Conclusion allowed in the thesis: best or joint-best on this feature set, chosen for precision at the operating point, ranking quality and interpretability. Not allowed: "beat every baseline on every metric".
+- **Tests:** application code unchanged, so `npm test` was not re-run for this entry.
+- **Chapter 4 evidence:** B4 model-selection table (both protocols) and the deployed model's confusion matrix at the operating threshold. Class: offline (public PhiUSIIL dataset).
+- **Commit:** pending (recorded in CL-007)

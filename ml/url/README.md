@@ -63,13 +63,56 @@ Deployed band composition on the hold-out (0.3 / 0.7):
 | suspicious | 12.3% | 60.5% |
 | malicious | 28.3% | 97.0% |
 
-## Model selection — Random Forest did NOT win (unregularised)
+## Model selection, re-run with the forest as shipped (2026-10-27)
 
-> **Open question:** the comparison below used an *unregularised* Random
-> Forest. The regularised deployment forest scores higher than every figure
-> in this table, so a regularised forest may well win a re-run. That has not
-> been tested and must not be claimed until it is — re-run the baseline
-> comparison with the deployment hyperparameters before writing Chapter 4.
+`compare_deploy_baselines.py` repeats the comparison on the identical
+domain-separated split with the Random Forest configured exactly as it ships
+(150 trees, `max_depth=18`, `min_samples_leaf=10`, isotonic calibration).
+The earlier table below reproduces to four decimals, and the shipped forest
+reproduces `deploy_model_comparison.json`. Two runs gave identical numbers.
+Files: `reports/baseline_comparison_deploy_cv.csv`,
+`reports/baseline_comparison_deploy_holdout.csv`,
+`reports/baseline_comparison_deploy.json`.
+
+**Protocol A: grouped 3-fold CV on the training split, F1-macro** (same
+protocol as the earlier table):
+
+| Model | F1-macro | std | Fold 1 | Fold 2 | Fold 3 |
+| --- | --- | --- | --- | --- | --- |
+| Random Forest (shipped, calibrated) | **0.8129** | 0.0110 | 0.8141 | 0.8257 | 0.7990 |
+| Random Forest (shipped configuration, uncalibrated) | 0.8120 | 0.0081 | 0.8123 | 0.8217 | 0.8019 |
+| Logistic Regression | 0.8025 | 0.0055 | 0.8030 | 0.8090 | 0.7955 |
+| Random Forest (original, unregularised) | 0.7934 | 0.0083 | 0.7950 | 0.8027 | 0.7826 |
+| Decision Tree | 0.7760 | 0.0101 | 0.7803 | 0.7857 | 0.7621 |
+| Naive Bayes | 0.6880 | 0.0113 | 0.7028 | 0.6859 | 0.6754 |
+
+**Protocol B: every model calibrated the same way, scored on the 48,631-host
+hold-out at the 0.7 operating threshold:**
+
+| Model | ROC-AUC | PR-AUC | Precision | Recall | F1 | Brier | TP | FP | FN | TN |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Random Forest (shipped) | **0.8956** | **0.9043** | **0.9704** | 0.6217 | 0.7579 | **0.1134** | 13,353 | **408** | 8,124 | 26,746 |
+| Logistic Regression | 0.8861 | 0.8948 | 0.9675 | 0.6329 | **0.7652** | 0.1141 | 13,592 | 456 | 7,885 | 26,698 |
+| Decision Tree | 0.8180 | 0.7843 | 0.9081 | 0.6583 | 0.7633 | 0.1426 | 14,138 | 1,431 | 7,339 | 25,723 |
+| Naive Bayes | 0.8539 | 0.8417 | 0.9437 | 0.5506 | 0.6954 | 0.1373 | 11,825 | 706 | 9,652 | 26,448 |
+
+**What this supports, and what it does not.**
+
+- Regularised as shipped, the Random Forest edges Logistic Regression in
+  cross-validated F1-macro in all three folds. The margin (about 0.01) is
+  about one standard deviation, so the two are close, not clearly separated.
+- On the hold-out the forest has the best ranking quality (ROC-AUC, PR-AUC),
+  the best calibration (Brier) and the highest precision at the operating
+  threshold, with the fewest false blocks (408 legitimate hosts flagged,
+  against 456 for Logistic Regression).
+- Logistic Regression has a slightly higher F1 at 0.7 (0.7652 vs 0.7579)
+  because it catches more phishing (recall 0.6329 vs 0.6217).
+- So the thesis may say the shipped forest is the best or joint-best model on
+  this feature set, chosen for precision at the operating point, ranking
+  quality and interpretability. It must **not** say the forest beat every
+  baseline on every metric.
+
+## Earlier comparison: unregularised forest (superseded by the re-run above)
 
 Domain-separated 3-fold F1-macro on the training split:
 
@@ -80,8 +123,12 @@ Domain-separated 3-fold F1-macro on the training split:
 | Decision Tree | 0.7760 | 0.0101 |
 | Naive Bayes | 0.6880 | 0.0113 |
 
-Logistic Regression edges out Random Forest on this feature set, and is also
-more stable (std 0.0055 vs 0.0083). The margin is small — about 0.009 F1,
+This section describes the **unregularised** forest only. With the forest as
+shipped, the re-run above changes the picture; the interpretability argument
+below still holds.
+
+Logistic Regression edges out the unregularised Random Forest on this feature
+set, and is also more stable (std 0.0055 vs 0.0083). The margin is small — about 0.009 F1,
 roughly one standard deviation — so the two are close to tied rather than
 clearly separated.
 
