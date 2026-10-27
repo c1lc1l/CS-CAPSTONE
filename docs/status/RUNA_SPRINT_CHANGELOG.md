@@ -22,7 +22,8 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 | CL-014 | 2026-10-27 | T-18 Issue A: one decision per request in the approvals Lambda (**code only, not deployed**) | `4774b8b` | 38 suites passed (309 JS, 202 Python) |
 | CL-015 | 2026-10-27 | T-21 Issue B: approval requests in privacy export, erase and retention (**code only, not deployed**) | `5cd1f6a` | 38 suites passed (309 JS, 206 Python) |
 | CL-016 | 2026-10-27 | ClamAV minimum safe implementation and acceptance tests (plan only); functional-area evidence table; release-blocker register; limitations | `adcf000` | 38 suites passed (310 JS, 206 Python) |
-| CL-017 | 2026-10-27 | Fix: security table missed the new approval and privacy tests; record dates corrected | see entry | 38 suites passed (310 JS, 206 Python) |
+| CL-017 | 2026-10-27 | Fix: security table missed the new approval and privacy tests; record dates corrected | `1d65e09` | 38 suites passed (310 JS, 206 Python) |
+| CL-018 | 2026-10-27 | Chapter 4 evidence set for `1d65e09` and the evidence index | see entry | 38 suites passed (310 JS, 206 Python); 202 of 202 safeguard cases passed |
 
 ---
 
@@ -316,4 +317,16 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 - **Record dates corrected:** entries CL-013 to CL-016, the sprint plan's progress and register headings, the D-6 decision and the ClamAV plan said 2026-10-28; the work was done on the evening of 2026-10-27 (system clock and commit times), ahead of the Oct 28 milestone. Schedule dates are unchanged.
 - **Files:** `scripts/evidence_report.mjs`, `scripts/evidence_report.test.mjs`, `docs/status/RUNA_SPRINT_CHANGELOG.md`, `docs/status/RUNA_DEADLINE_SPRINT.md`, `docs/status/RUNA_CLAMAV_PLAN.md`, `aws/lambda/README.md`, `docs/evidence/README.md`.
 - **Tests:** `npm test`: **38 of 38 suites passed** in 13.3 s; 310 JavaScript and 206 Python tests, 0 failures.
-- **Commit:** pending (recorded in CL-018)
+- **Commit:** `1d65e09`
+
+---
+
+## CL-018: Chapter 4 evidence set for `1d65e09` and the evidence index
+
+- **Date:** 2026-10-27
+- **Files:**
+  - `docs/evidence/automated/2026-10-27_1d65e09_tests.md` and `.log`: 38 of 38 suites passed (33 JavaScript suites with 310 tests, 4 Python suites with 206 tests, 1 SQL bundle check); the functional-area table; and the **security and approval safeguards table: 202 cases, 202 passed**, now including the 19 offline and duplicate-decision tests and 8 privacy-lifecycle tests.
+  - `docs/evidence/ml-offline/url_threat_classifier.md` and `docs/evidence/ml-simulated/behavioural_anomaly_model.md`: regenerated on this commit; figures unchanged (they are read from the committed model reports).
+  - `docs/evidence/CHAPTER4_INDEX.md` (new): each Chapter 4 item, its evidence file, its class and whether it is available, pending or blocked.
+- **What the safeguard tests do not show:** the Lambda changes (CL-014, CL-015) are tested against simulated database calls and are **not deployed**; nothing in this set was run against the live cloud.
+- **Commit:** pending (recorded in the next entry)

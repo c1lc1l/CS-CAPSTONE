@@ -3,11 +3,11 @@
 | Field | Value |
 |---|---|
 | Evidence class | simulated (synthetic reference dataset; not real-world detection accuracy) |
-| Commit | `302c0cf2c8c088c41e58f14724093ddc3fd1d0d9` (branch `sprint/thesis-deadline`) |
-| Generated | 2026-10-27T13:07:57.923Z |
+| Commit | `1d65e0929aa253b1a73df214eb2c632c153d3e5b` (branch `sprint/thesis-deadline`) |
+| Generated | 2026-10-27T13:45:43.271Z |
 | Environment | Windows_NT 10.0.19045 (x64); AMD Ryzen 5 5600G with Radeon Graphics x12; 15.3 GB RAM; Node v22.19.0; Python 3.13.7 |
 
-**Uncommitted changes to tracked files (2):** `D "Agentic RPA Thesis Rationale (1).md"`, `D "Agentic RPA Thesis Rationale.md"`. Results may not match the commit exactly if these touch tested code.
+**Uncommitted changes to tracked files (4):** `D "Agentic RPA Thesis Rationale (1).md"`, `D "Agentic RPA Thesis Rationale.md"`, `M docs/evidence/ml-offline/url_threat_classifier.md`, `M docs/evidence/ml-simulated/behavioural_anomaly_model.md`. Results may not match the commit exactly if these touch tested code.
 
 Source file: `ml/behavioral/reports/metrics.json` (written by `ml/behavioral/train_evaluate.py`). These figures measure how separable the modelled behaviours are. They are not field results; field results go in `docs/evidence/field/` after authorized testing.
 
