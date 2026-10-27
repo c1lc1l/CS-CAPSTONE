@@ -15,7 +15,8 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 | CL-007 | 2026-10-27 | T-03 read-only live readiness check (script; live run blocked) and T-05 ClamAV plan | `17afce4` | 37 suites passed (287 JS, 196 Python) |
 | CL-008 | 2026-10-27 | Fix: evidence report credited Python results to the wrong suites | `302c0cf` | 37 suites passed (288 JS, 196 Python) |
 | CL-009 | 2026-10-27 | First Chapter 4 evidence set (tests, build checksums, ML tables) | `5adfb13` | evidence of `302c0cf`: 37 suites passed (288 JS, 196 Python) |
-| CL-010 | 2026-10-27 | Security-case table in the test evidence; RAG minimum analysis (T-14) | see entry | 37 suites passed (289 JS, 196 Python) |
+| CL-010 | 2026-10-27 | Security-case table in the test evidence; RAG minimum analysis (T-14) | `08fb180` | 37 suites passed (289 JS, 196 Python) |
+| CL-011 | 2026-10-27 | Fix: two unittest cases missing from the security table; regenerated test evidence | see entry | 37 suites passed (290 JS, 196 Python) |
 
 ---
 
@@ -204,4 +205,16 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 - **RAG analysis:** `docs/status/RUNA_RAG_MINIMUM.md` identifies the five smallest changes (relevance floor, visible sources, grounding recorded as IDs, team-curated academic content, a retrieval check on a team-written question list), what each needs, acceptance criteria, and what Chapter 4 may claim with or without them. No code changed: the Lambda part needs redeploy authorization and the content and question list must come from the team.
 - **Files:** `scripts/evidence_report.mjs` (`securityCases`, case parsing), `scripts/evidence_report.test.mjs` (1 new test, 1 updated), `docs/status/RUNA_RAG_MINIMUM.md` (new), `docs/status/RUNA_DEADLINE_SPRINT.md` (T-14 status).
 - **Tests:** `npm test`: **37 of 37 suites passed** in 16.8 s; 289 JavaScript tests and 196 Python tests, 0 failures. Evidence parser suite: 6 passed.
+- **Commit:** `08fb180`
+
+---
+
+## CL-011: two unittest cases missing from the security table (defect in CL-010)
+
+- **Date:** 2026-10-27
+- **Defect:** the first security table for `08fb180` listed 3 of the 5 sidecar-token cases. Two cases log a sidecar warning while they run, so unittest prints their result on the next line, which the case pattern did not allow. That evidence file was never committed and has been deleted.
+- **Fix:** the pattern accepts one line of log output between a case name and its result. New test with interleaved output.
+- **Files:** `scripts/evidence_report.mjs`, `scripts/evidence_report.test.mjs` (7 tests).
+- **Tests:** `npm test`: **37 of 37 suites passed** in 14.2 s; 290 JavaScript tests and 196 Python tests, 0 failures.
+- **Evidence regenerated** on this entry's commit: `docs/evidence/automated/<date>_<commit>_tests.md` and `.log` (recorded with the hash in the next entry).
 - **Commit:** pending (recorded in the next entry)

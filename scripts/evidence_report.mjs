@@ -119,7 +119,8 @@ export function parseTestLog(log) {
     const status = failedSuites.has(name) || (failed ?? 0) > 0 ? "FAIL" : "PASS";
     const cases = [
       ...[...body.matchAll(/^\s+(PASS|FAIL)\s{2}(.+)$/gm)].map((m) => ({ group: name, name: m[2].trim(), result: m[1] })),
-      ...[...body.matchAll(/^(test_\w+) \(([^)]+)\)[^\n]*? \.\.\. (ok|FAIL|ERROR|skipped[^\n]*)$/gm)].map((m) => ({
+      // A test that logs while it runs prints its result on the next line, after the log text.
+      ...[...body.matchAll(/^(test_\w+) \(([^)]+)\)[^\n]*? \.\.\. (?:[^\n]*\n)?(ok|FAIL|ERROR|skipped[^\n]*)$/gm)].map((m) => ({
         group: m[2].split(".").slice(-2, -1)[0] ?? name,
         name: m[1],
         result: m[3] === "ok" ? "PASS" : m[3].startsWith("skipped") ? "SKIP" : "FAIL",

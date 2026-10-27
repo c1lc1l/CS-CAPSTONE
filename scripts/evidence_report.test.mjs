@@ -122,6 +122,18 @@ Ran 3 tests in 0.1s
   ]);
 });
 
+test("a unittest case whose result follows its own log output is still listed", () => {
+  const log = `
+=== sidecar local token ===
+test_a (__main__.LocalTokenTests.test_a) ... ok
+test_b (__main__.LocalTokenTests.test_b) ... [service] USB backend unavailable - using stub USB list
+ok
+test_c (__main__.LocalTokenTests.test_c) ... ok
+Ran 3 tests in 0.1s
+`;
+  assert.deepEqual(parseTestLog(log).suites[0].cases.map((c) => [c.name, c.result]), [["test_a", "PASS"], ["test_b", "PASS"], ["test_c", "PASS"]]);
+});
+
 test("a run that never reached the suites is not a pass", () => {
   const r = parseTestLog("error TS2304: Cannot find name 'x'.\n");
   assert.equal(r.allPassed, false);
