@@ -27,6 +27,7 @@ const SUITES = [
   ["audit paging", ...node("electron/auditPaging.test.mjs")],
   ["integrity guards", ...node("electron/integrity.test.mjs")],
   ["approval authorization", ...node("electron/approvalAuth.test.mjs")],
+  ["approval decisions (offline, duplicates)", ...node("electron/approvalDecision.test.mjs")],
   ["audit attribution", ...node("electron/auditActor.test.mjs")],
   ["audit data minimization", ...node("electron/auditPrivacy.test.mjs")],
   ["per-person file area", ...node("electron/runaFiles.test.mjs")],

@@ -42,6 +42,12 @@ interface InfoModalState {
   text: string;
 }
 
+/** The main process's own message, without Electron's "Error invoking remote method ..." prefix. */
+function errorText(err: unknown, fallback: string): string {
+  const msg = err instanceof Error ? err.message : "";
+  return msg.replace(/^Error invoking remote method '[^']*': (?:Error: )?/, "") || fallback;
+}
+
 export function ApprovalsQueue({ currentAdminId, onChange }: ApprovalsQueueProps) {
   const { pushToast } = useNotificationContext();
   const [pending, setPending] = useState<ApprovalRequest[]>([]);
@@ -80,7 +86,7 @@ export function ApprovalsQueue({ currentAdminId, onChange }: ApprovalsQueueProps
       }
     } catch (err) {
       console.error("[ApprovalsQueue] Approve failed:", err);
-      pushToast(err instanceof Error ? err.message : "Approve failed", "error");
+      pushToast(errorText(err, "Approve failed"), "error");
     } finally {
       setBusyId(null);
       await refresh();
@@ -96,7 +102,7 @@ export function ApprovalsQueue({ currentAdminId, onChange }: ApprovalsQueueProps
       pushToast("Request rejected.", "info");
     } catch (err) {
       console.error("[ApprovalsQueue] Reject failed:", err);
-      pushToast(err instanceof Error ? err.message : "Reject failed", "error");
+      pushToast(errorText(err, "Reject failed"), "error");
     } finally {
       setBusyId(null);
       await refresh();
@@ -110,6 +116,7 @@ export function ApprovalsQueue({ currentAdminId, onChange }: ApprovalsQueueProps
       await requestInfo(infoModal.request.id, currentAdminId, infoModal.text.trim());
     } catch (err) {
       console.error("[ApprovalsQueue] Request-info failed:", err);
+      pushToast(errorText(err, "Request for information failed"), "error");
     } finally {
       setInfoModal({ open: false, text: "" });
       await refresh();

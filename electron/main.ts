@@ -53,9 +53,10 @@ import { parseMachineGuid, MACHINE_GUID_KEY } from "./enforcement/machineId";
 import { buildCloudHeaders, clockOffsetFromDate, isSessionRejected, isThrottled, retryDelayMs, THROTTLE_RETRIES } from "./cloudAuth";
 import { applyPackagedConfig, parsePackagedConfig } from "./packagedConfig";
 import { enqueue, isPermanentRefusal, uploadPlan, type PendingUpload } from "./auditUpload";
-import { approverOf, proposerOf, reviewerOf } from "./approvalAuth";
+import { approverOf, NOT_PENDING, proposerOf, reviewerOf } from "./approvalAuth";
 import { mayWriteAuditRow } from "./auditActor";
 import { evidenceForAudit } from "./auditPrivacy";
+import { decideInCloud, sameDecision, sameLatestComment, type CloudQueue, type DecisionFailure } from "./approvalDecision";
 import { pageBackInTime } from "./auditPaging";
 import { SIDECAR_TOKEN, sidecarHeaders } from "./sidecarAuth";
 import { buildSessionRecord } from "../src/app/agentic/sessionFeatures";
@@ -898,11 +899,11 @@ function mergeAuditStreams(remote: AuditRow[], local: AuditRow[]): AuditRow[] {
   );
 }
 
-async function listApprovalsRemote(): Promise<ApprovalRequest[]> {
+async function listApprovalsRemote(limit: number = QUEUE_LIMIT): Promise<ApprovalRequest[]> {
   try {
     const response = await cloudCall<{ ok?: boolean; rows?: unknown[] }>(
       CLOUD_ENDPOINTS.approvals,
-      { op: "list", limit: QUEUE_LIMIT },
+      { op: "list", limit },
     );
     const incoming = Array.isArray(response.rows) ? response.rows : [];
     const rows = incoming.map((row) => {
@@ -952,13 +953,39 @@ async function readQueueShared(): Promise<ApprovalRequest[]> {
   }
 }
 
-async function writeQueueShared(rows: ApprovalRequest[]): Promise<void> {
-  setQueue(rows);
-  try {
-    await upsertApprovalsRemote(rows);
-  } catch (e) {
-    console.warn("[main] writeQueueShared: cloud sync failed — local state retained:", e);
-  }
+/**
+ * The approvals queue in the cloud, one row at a time. Decisions go through decideInCloud
+ * (approvalDecision.ts): they are never taken from this PC's cache and never saved only here.
+ * Reads ask for the Lambda's maximum so a decision on an older request can still be confirmed.
+ */
+const approvalsCloud: CloudQueue<ApprovalRequest> = {
+  read: () => listApprovalsRemote(500),
+  write: async (row) => {
+    const res = await cloudCall<{ ok?: boolean; error?: string; conflicts?: unknown[] }>(CLOUD_ENDPOINTS.approvals, {
+      op: "upsert",
+      rows: [row],
+    });
+    if (res.ok === false) throw new Error(res.error ?? "approvals write refused");
+    return { conflicts: Array.isArray(res.conflicts) ? res.conflicts.map(String) : [] };
+  },
+};
+const decisionsInFlight = new Set<string>();
+
+/** Puts one row into this PC's display cache (the cloud copy replaces it on the next read). */
+function cacheApproval(row: ApprovalRequest): void {
+  setQueue([...getQueue().filter((r) => r.id !== row.id), row]);
+}
+
+/** A decision that was not made is itself recorded, so fail-closed behaviour shows in the audit trail. */
+function logDecisionFailure(decision: "approve" | "reject" | "request_info", approvalId: string, reason: DecisionFailure): void {
+  const s = store.get("session");
+  logEvent({
+    eventType: "approval_decision_failed",
+    detail: JSON.stringify({ approvalId: String(approvalId).slice(0, 80), decision, reason }),
+    actorUserId: s?.userId ?? "system",
+    actorRole: s?.role ?? "system",
+    riskTier: reason === "unauthorized" ? "high" : "medium",
+  });
 }
 
 function nextAuditId(): number {
@@ -3522,31 +3549,42 @@ function registerIpcHandlers(): void {
     async (
       _e,
       // The renderer also sends approverUserId. It is ignored: the approver is the administrator
-      // signed in on this PC (approvalAuth.ts), checked before anything is written or executed.
+      // signed in on this PC (approvalAuth.ts). The decision must be saved in, and confirmed by, the
+      // cloud before anything runs (approvalDecision.ts); while offline, nothing is decided.
       args: { id: string; comment?: string },
     ) => {
-      const q = await readQueueShared();
-      const idx = q.findIndex((r) => r.id === args.id && r.status === "pending");
-      const check = approverOf(store.get("session"), idx === -1 ? null : q[idx]);
-      if (!check.ok) throw new Error(check.error);
-      const approverUserId = check.value;
-
-      const req = q[idx];
-      const target = dispatchTargetFor(req);
-      const decided: ApprovalDecision = {
-        decidedAt: Date.now(),
-        decidedByUserId: approverUserId,
-        comment: args.comment,
-        ...(target ? { dispatch: { target, dispatchedAt: Date.now() } } : {}),
-      };
-      const updated: ApprovalRequest = {
-        ...req,
-        status: "approved",
-        decision: decided,
-      };
-      const next = [...q];
-      next[idx] = updated;
-      await writeQueueShared(next);
+      const session = store.get("session");
+      const outcome = await decideInCloud<ApprovalRequest>(approvalsCloud, decisionsInFlight, {
+        id: args.id,
+        decider: reviewerOf(session),
+        allow: (row) => {
+          const check = approverOf(session, row);
+          return check.ok ? null : check.error;
+        },
+        apply: (row, approverUserId) => {
+          const target = dispatchTargetFor(row);
+          const decidedAt = Date.now();
+          return {
+            ...row,
+            status: "approved",
+            decision: {
+              decidedAt,
+              decidedByUserId: approverUserId,
+              comment: args.comment,
+              ...(target ? { dispatch: { target, dispatchedAt: decidedAt } } : {}),
+            },
+          };
+        },
+        confirmed: sameDecision,
+      });
+      if (!outcome.ok) {
+        logDecisionFailure("approve", args.id, outcome.code);
+        throw new Error(outcome.error);
+      }
+      const req = outcome.request;
+      const approverUserId = req.decision?.decidedByUserId ?? "";
+      const target = req.decision?.dispatch?.target ?? null;
+      cacheApproval(req);
 
       logEvent({
         eventType: "action_approved",
@@ -3570,10 +3608,19 @@ function registerIpcHandlers(): void {
           riskTier: req.riskTier,
         });
         return {
-          request: updated,
+          request: req,
           result: { ok: true, status: "dispatched" as const, message },
         };
       }
+
+      // An approval runs at most once on this PC, whatever the cloud shows later.
+      if (getExecutedDispatchIds().includes(req.id)) {
+        return {
+          request: req,
+          result: { ok: false, status: "hard_failed" as const, message: "Already carried out on this PC; not run again." },
+        };
+      }
+      markDispatchExecuted(req.id);
 
       const approvedAction: AgentAction = {
         ...req.action,
@@ -3599,7 +3646,7 @@ function registerIpcHandlers(): void {
         riskTier: req.riskTier,
       });
 
-      return { request: updated, result };
+      return { request: req, result };
     },
   );
 
@@ -3725,28 +3772,28 @@ function registerIpcHandlers(): void {
     async (
       _e,
       // approverUserId from the renderer is ignored: the reviewer is the signed-in administrator.
+      // Like an approval, a rejection counts only once the cloud has saved and confirmed it.
       args: { id: string; comment?: string },
     ) => {
-      const who = reviewerOf(store.get("session"));
-      if (!who.ok) throw new Error(who.error);
-      const approverUserId = who.value;
-      const q = await readQueueShared();
-      const idx = q.findIndex((r) => r.id === args.id && r.status === "pending");
-      if (idx === -1) throw new Error("Approval request not found or not pending");
-
-      const req = q[idx];
-      const updated: ApprovalRequest = {
-        ...req,
-        status: "rejected",
-        decision: {
-          decidedAt: Date.now(),
-          decidedByUserId: approverUserId,
-          comment: args.comment,
-        },
-      };
-      const next = [...q];
-      next[idx] = updated;
-      await writeQueueShared(next);
+      const outcome = await decideInCloud<ApprovalRequest>(approvalsCloud, decisionsInFlight, {
+        id: args.id,
+        decider: reviewerOf(store.get("session")),
+        allow: (row) => (row && row.status === "pending" ? null : NOT_PENDING),
+        apply: (row, approverUserId) => ({
+          ...row,
+          status: "rejected",
+          decision: { decidedAt: Date.now(), decidedByUserId: approverUserId, comment: args.comment },
+        }),
+        confirmed: sameDecision,
+      });
+      if (!outcome.ok) {
+        logDecisionFailure("reject", args.id, outcome.code);
+        throw new Error(outcome.error);
+      }
+      const req = outcome.request;
+      const updated = req;
+      const approverUserId = req.decision?.decidedByUserId ?? "";
+      cacheApproval(req);
 
       logEvent({
         eventType: "action_rejected",
@@ -3766,24 +3813,25 @@ function registerIpcHandlers(): void {
     "agent:request-info",
     // byUserId from the renderer is ignored: the reviewer is the signed-in administrator.
     async (_e, args: { id: string; text: string }) => {
-      const who = reviewerOf(store.get("session"));
-      if (!who.ok) throw new Error(who.error);
-      const byUserId = who.value;
-      const q = await readQueueShared();
-      const idx = q.findIndex((r) => r.id === args.id && r.status === "pending");
-      if (idx === -1) throw new Error("Approval request not found or not pending");
-
-      const req = q[idx];
-      const comments = [...(req.comments ?? [])];
-      comments.push({ at: Date.now(), byUserId, text: args.text });
-      const updated: ApprovalRequest = {
-        ...req,
-        status: "info_requested",
-        comments,
-      };
-      const next = [...q];
-      next[idx] = updated;
-      await writeQueueShared(next);
+      const outcome = await decideInCloud<ApprovalRequest>(approvalsCloud, decisionsInFlight, {
+        id: args.id,
+        decider: reviewerOf(store.get("session")),
+        allow: (row) => (row && row.status === "pending" ? null : NOT_PENDING),
+        apply: (row, byUserId) => ({
+          ...row,
+          status: "info_requested",
+          comments: [...(row.comments ?? []), { at: Date.now(), byUserId, text: args.text }],
+        }),
+        confirmed: sameLatestComment,
+      });
+      if (!outcome.ok) {
+        logDecisionFailure("request_info", args.id, outcome.code);
+        throw new Error(outcome.error);
+      }
+      const req = outcome.request;
+      const updated = req;
+      const byUserId = req.comments?.[req.comments.length - 1]?.byUserId ?? "";
+      cacheApproval(req);
 
       logEvent({
         eventType: "action_info_requested",
@@ -3825,8 +3873,14 @@ async function queueApproval(
     evidence,
     status: "pending",
   };
-  const queue = await readQueueShared();
-  await writeQueueShared([...queue, request]);
+  // Only the new request is sent: re-sending the whole cached queue could overwrite newer decisions
+  // on other rows. If the cloud is unreachable it stays on this PC only (known limit L-18).
+  cacheApproval(request);
+  try {
+    await approvalsCloud.write(request);
+  } catch (e) {
+    console.warn("[main] queueApproval: the request could not be sent to the cloud; it is on this PC only:", e);
+  }
   logEvent({
     eventType: "action_proposed",
     detail: JSON.stringify({ approvalId: request.id, actionType: action.type, targetPc: action.payload?.targetPc ?? null }),

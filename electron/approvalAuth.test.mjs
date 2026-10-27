@@ -109,18 +109,23 @@ const before = (body, first, second) => {
   assert.ok(a < b, `${first} must come before ${second}`);
 };
 
-test("agent:approve checks the signed-in administrator before it writes the queue or executes", () => {
+// Since T-18 every decision goes through decideInCloud (approvalDecision.ts), which checks the
+// decider before it reads anything; approvalDecision.test.mjs tests that behaviour directly.
+
+test("agent:approve decides as the signed-in administrator, in the cloud, before it executes", () => {
   const body = handler("agent:approve");
-  before(body, "approverOf(store.get(\"session\")", "writeQueueShared(");
-  before(body, "approverOf(store.get(\"session\")", "executeAction(");
+  before(body, "const session = store.get(\"session\")", "decideInCloud<ApprovalRequest>(");
+  assert.match(body, /decider: reviewerOf\(session\)/);
+  assert.match(body, /approverOf\(session, row\)/);
+  before(body, "if (!outcome.ok)", "executeAction(");
   assert.ok(!/args\.approverUserId/.test(body), "approver identity still taken from the renderer");
 });
 
-test("agent:reject and agent:request-info check the administrator before touching the queue", () => {
+test("agent:reject and agent:request-info decide as the signed-in administrator, in the cloud", () => {
   for (const channel of ["agent:reject", "agent:request-info"]) {
     const body = handler(channel);
-    before(body, "reviewerOf(store.get(\"session\")", "readQueueShared(");
-    before(body, "reviewerOf(store.get(\"session\")", "writeQueueShared(");
+    assert.match(body, /decider: reviewerOf\(store\.get\("session"\)\)/, channel);
+    before(body, "decideInCloud<ApprovalRequest>(", "if (!outcome.ok)");
     assert.ok(!/args\.(approverUserId|byUserId)/.test(body), `${channel} still takes identity from the renderer`);
   }
 });
