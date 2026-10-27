@@ -300,6 +300,8 @@ const api = {
     }> => ipcRenderer.invoke("audit:verify-integrity"),
   },
 
+  // requesterId, requesterRole, approverUserId and byUserId are ignored by the main process: it acts
+  // as the person signed in on this PC, and only an administrator may approve, reject or ask for info.
   agent: {
     propose: (args: {
       action: AgentActionPayload;

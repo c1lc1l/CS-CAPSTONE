@@ -53,6 +53,7 @@ import { parseMachineGuid, MACHINE_GUID_KEY } from "./enforcement/machineId";
 import { buildCloudHeaders, clockOffsetFromDate, isSessionRejected, isThrottled, retryDelayMs, THROTTLE_RETRIES } from "./cloudAuth";
 import { applyPackagedConfig, parsePackagedConfig } from "./packagedConfig";
 import { enqueue, isPermanentRefusal, uploadPlan, type PendingUpload } from "./auditUpload";
+import { approverOf, proposerOf, reviewerOf } from "./approvalAuth";
 import { pageBackInTime } from "./auditPaging";
 import { SIDECAR_TOKEN, sidecarHeaders } from "./sidecarAuth";
 import { buildSessionRecord } from "../src/app/agentic/sessionFeatures";
@@ -3460,14 +3461,18 @@ function registerIpcHandlers(): void {
     "agent:propose",
     async (
       _e,
+      // The renderer also sends requesterId and requesterRole. They are ignored: the requester is
+      // whoever is signed in on this PC (approvalAuth.ts).
       args: {
         action: AgentAction;
-        requesterId: string;
-        requesterRole: Role;
         evidence?: ApprovalEvidence;
       },
     ) => {
-      const { action, requesterId, requesterRole, evidence } = args;
+      const who = proposerOf(store.get("session"));
+      if (!who.ok) throw new Error(who.error);
+      const requesterId = who.value.userId;
+      const requesterRole = who.value.role as Role;
+      const { action, evidence } = args;
       const tier = classifyAction(action);
 
       if (tier === "high" || tier === "medium") {
@@ -3511,23 +3516,21 @@ function registerIpcHandlers(): void {
     "agent:approve",
     async (
       _e,
-      args: { id: string; approverUserId: string; comment?: string },
+      // The renderer also sends approverUserId. It is ignored: the approver is the administrator
+      // signed in on this PC (approvalAuth.ts), checked before anything is written or executed.
+      args: { id: string; comment?: string },
     ) => {
       const q = await readQueueShared();
       const idx = q.findIndex((r) => r.id === args.id && r.status === "pending");
-      if (idx === -1) throw new Error("Approval request not found or not pending");
+      const check = approverOf(store.get("session"), idx === -1 ? null : q[idx]);
+      if (!check.ok) throw new Error(check.error);
+      const approverUserId = check.value;
 
       const req = q[idx];
-      const isSelfApproval = req.requesterId === args.approverUserId;
-      const mustSeparateApprover = req.requesterRole !== "admin";
-      if (isSelfApproval && mustSeparateApprover) {
-        throw new Error("Approver must be different from requester for HITL integrity.");
-      }
-
       const target = dispatchTargetFor(req);
       const decided: ApprovalDecision = {
         decidedAt: Date.now(),
-        decidedByUserId: args.approverUserId,
+        decidedByUserId: approverUserId,
         comment: args.comment,
         ...(target ? { dispatch: { target, dispatchedAt: Date.now() } } : {}),
       };
@@ -3543,10 +3546,10 @@ function registerIpcHandlers(): void {
       logEvent({
         eventType: "action_approved",
         detail: JSON.stringify({ approvalId: req.id, actionType: req.action.type }),
-        actorUserId: args.approverUserId,
+        actorUserId: approverUserId,
         actorRole: "admin",
         approvalId: req.id,
-        approverUserId: args.approverUserId,
+        approverUserId,
         riskTier: req.riskTier,
       });
 
@@ -3555,10 +3558,10 @@ function registerIpcHandlers(): void {
         logEvent({
           eventType: "action_dispatched",
           detail: JSON.stringify({ approvalId: req.id, actionType: req.action.type, target }),
-          actorUserId: args.approverUserId,
+          actorUserId: approverUserId,
           actorRole: "admin",
           approvalId: req.id,
-          approverUserId: args.approverUserId,
+          approverUserId,
           riskTier: req.riskTier,
         });
         return {
@@ -3572,7 +3575,7 @@ function registerIpcHandlers(): void {
         payload: {
           ...req.action.payload,
           approvalId: req.id,
-          approvedBy: args.approverUserId,
+          approvedBy: approverUserId,
         },
       };
       const result = await executeAction(approvedAction);
@@ -3584,10 +3587,10 @@ function registerIpcHandlers(): void {
           status: result.status,
           evidence: result.evidence ?? null,
         }),
-        actorUserId: args.approverUserId,
+        actorUserId: approverUserId,
         actorRole: "admin",
         approvalId: req.id,
-        approverUserId: args.approverUserId,
+        approverUserId,
         riskTier: req.riskTier,
       });
 
@@ -3716,8 +3719,12 @@ function registerIpcHandlers(): void {
     "agent:reject",
     async (
       _e,
-      args: { id: string; approverUserId: string; comment?: string },
+      // approverUserId from the renderer is ignored: the reviewer is the signed-in administrator.
+      args: { id: string; comment?: string },
     ) => {
+      const who = reviewerOf(store.get("session"));
+      if (!who.ok) throw new Error(who.error);
+      const approverUserId = who.value;
       const q = await readQueueShared();
       const idx = q.findIndex((r) => r.id === args.id && r.status === "pending");
       if (idx === -1) throw new Error("Approval request not found or not pending");
@@ -3728,7 +3735,7 @@ function registerIpcHandlers(): void {
         status: "rejected",
         decision: {
           decidedAt: Date.now(),
-          decidedByUserId: args.approverUserId,
+          decidedByUserId: approverUserId,
           comment: args.comment,
         },
       };
@@ -3739,10 +3746,10 @@ function registerIpcHandlers(): void {
       logEvent({
         eventType: "action_rejected",
         detail: JSON.stringify({ approvalId: req.id }),
-        actorUserId: args.approverUserId,
+        actorUserId: approverUserId,
         actorRole: "admin",
         approvalId: req.id,
-        approverUserId: args.approverUserId,
+        approverUserId,
         riskTier: "high",
       });
 
@@ -3752,14 +3759,18 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     "agent:request-info",
-    async (_e, args: { id: string; byUserId: string; text: string }) => {
+    // byUserId from the renderer is ignored: the reviewer is the signed-in administrator.
+    async (_e, args: { id: string; text: string }) => {
+      const who = reviewerOf(store.get("session"));
+      if (!who.ok) throw new Error(who.error);
+      const byUserId = who.value;
       const q = await readQueueShared();
       const idx = q.findIndex((r) => r.id === args.id && r.status === "pending");
       if (idx === -1) throw new Error("Approval request not found or not pending");
 
       const req = q[idx];
       const comments = [...(req.comments ?? [])];
-      comments.push({ at: Date.now(), byUserId: args.byUserId, text: args.text });
+      comments.push({ at: Date.now(), byUserId, text: args.text });
       const updated: ApprovalRequest = {
         ...req,
         status: "info_requested",
@@ -3772,10 +3783,10 @@ function registerIpcHandlers(): void {
       logEvent({
         eventType: "action_info_requested",
         detail: args.text.slice(0, 500),
-        actorUserId: args.byUserId,
+        actorUserId: byUserId,
         actorRole: "admin",
         approvalId: req.id,
-        approverUserId: args.byUserId,
+        approverUserId: byUserId,
         riskTier: "high",
       });
 

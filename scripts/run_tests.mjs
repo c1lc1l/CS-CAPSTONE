@@ -26,6 +26,7 @@ const SUITES = [
   ["offline audit uploads", ...node("electron/auditUpload.test.mjs")],
   ["audit paging", ...node("electron/auditPaging.test.mjs")],
   ["integrity guards", ...node("electron/integrity.test.mjs")],
+  ["approval authorization", ...node("electron/approvalAuth.test.mjs")],
   ["per-person file area", ...node("electron/runaFiles.test.mjs")],
   ["login messages", ...node("src/app/auth/loginMessages.test.mjs")],
   ["privacy notice", ...node("src/app/constants/privacyNotice.test.mjs")],
