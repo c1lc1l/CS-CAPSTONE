@@ -21,6 +21,7 @@ OVERRIDE_TABLE = "attendance_overrides"
 ACCOUNT_TABLE = "accounts"
 CONSENT_TABLE = "consents"
 CODE_TABLE = "access_codes"
+APPROVALS_TABLE = "approval_requests"
 ALLOWED_DOMAIN = (os.environ.get("RUNA_ALLOWED_DOMAIN", "pcu.edu.ph") or "pcu.edu.ph").strip().lower()
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -1066,7 +1067,90 @@ def _op_privacy_export(body, ctx):
         "attendanceCorrections": get(OVERRIDE_TABLE, {"student_email": f"eq.{email}"}, "meeting_date.desc"),
         "rosterEntries": get(ROSTER_TABLE, {"student_email": f"eq.{email}"}),
         "auditEvents": get(TABLE, {"actor_user_id": f"eq.{email}"}, "created_at.desc"),
+        "approvalRequests": get(APPROVALS_TABLE, {"requester_id": f"eq.{email}"}, "created_at.desc"),
     }
+
+
+# --- approval requests in the privacy lifecycle (sprint task T-21) ----------------------------------
+# An approval row can name a person in several places: requester_id, the action's payload (a target
+# student, a vault path built from their address), the decision (decider, dispatch target, each PC's
+# execution report) and comments. Erasure rewrites every mention to the same one-way alias used for
+# audit rows, so approval ids, and the audit rows that point at them, stay linked. Free text the
+# person wrote themselves (an escalated request) is removed. Retention deletes a request only when its
+# whole life ended before the cutoff, so no kept audit row points at a deleted request and no open
+# request is lost.
+
+APPROVAL_PAGE = 1000
+APPROVAL_SCAN_LIMIT = 20000
+
+
+def _scrub(value, email, alias):
+    """Every string inside a JSON value with the address (any letter case) replaced by the alias."""
+    if isinstance(value, str):
+        return re.sub(re.escape(email), alias, value, flags=re.IGNORECASE)
+    if isinstance(value, list):
+        return [_scrub(v, email, alias) for v in value]
+    if isinstance(value, dict):
+        return {k: _scrub(v, email, alias) for k, v in value.items()}
+    return value
+
+
+def _approval_rows(select, filters=None):
+    """Approval rows in id order, in pages, up to APPROVAL_SCAN_LIMIT."""
+    out = []
+    for offset in range(0, APPROVAL_SCAN_LIMIT, APPROVAL_PAGE):
+        params = {"select": select, "order": "id", "limit": str(APPROVAL_PAGE), "offset": str(offset), **(filters or {})}
+        rows = _http_json("GET", f"{SUPABASE_URL}/rest/v1/{APPROVALS_TABLE}?{parse.urlencode(params)}", headers=_headers()) or []
+        out.extend(rows)
+        if len(rows) < APPROVAL_PAGE:
+            break
+    return out
+
+
+def _pseudonymise_approvals(email, alias):
+    """Rewrites every approval row that mentions the address; returns how many rows changed."""
+    changed = 0
+    for row in _approval_rows("id,requester_id,action,evidence,decision,comments"):
+        if email not in json.dumps(row).lower():
+            continue
+        new = {k: _scrub(row.get(k), email, alias) for k in ("requester_id", "action", "evidence", "decision", "comments")}
+        if str(row.get("requester_id") or "").strip().lower() == email:
+            payload = (new.get("action") or {}).get("payload")
+            if isinstance(payload, dict) and payload.get("prompt"):
+                payload["prompt"] = "[erased]"
+        _http_json(
+            "PATCH",
+            f"{SUPABASE_URL}/rest/v1/{APPROVALS_TABLE}?id=eq.{parse.quote(str(row.get('id')), safe='')}",
+            payload=new,
+            headers=_headers("return=minimal"),
+        )
+        changed += 1
+    return changed
+
+
+def _approval_ended_before(row, cutoff_ms):
+    """Decided, and decided (and every reported execution) before the cutoff."""
+    if row.get("status") not in ("approved", "rejected"):
+        return False
+    decision = row.get("decision") or {}
+    times = [decision.get("decidedAt")] + [
+        e.get("at") for e in ((decision.get("dispatch") or {}).get("executions") or []) if isinstance(e, dict)
+    ]
+    return all(isinstance(t, (int, float)) and not isinstance(t, bool) and t < cutoff_ms for t in times)
+
+
+def _delete_ended_approvals(cutoff_iso):
+    """Deletes approval requests whose whole life ended before the cutoff; returns how many."""
+    cutoff_ms = datetime.fromisoformat(cutoff_iso).timestamp() * 1000
+    doomed = [
+        str(r.get("id"))
+        for r in _approval_rows("id,status,decision", {"created_at": f"lt.{cutoff_iso}"})
+        if _approval_ended_before(r, cutoff_ms)
+    ]
+    for i in range(0, len(doomed), 500):
+        ids = ",".join('"' + x.replace('"', "") + '"' for x in doomed[i : i + 500])
+        _http_json("DELETE", f"{SUPABASE_URL}/rest/v1/{APPROVALS_TABLE}?id=in.({ids})", headers=_headers("return=minimal"))
+    return len(doomed)
 
 
 def _op_privacy_erase(body, ctx):
@@ -1097,6 +1181,7 @@ def _op_privacy_erase(body, ctx):
     ):
         gone = _http_json("DELETE", f"{SUPABASE_URL}/rest/v1/{table}?{column}=eq.{e}", headers=_headers("return=representation")) or []
         counts[label] = len(gone)
+    counts["approvalRequests"] = _pseudonymise_approvals(email, alias)
     _audit(ctx, "privacy_erase", {"alias": alias, "counts": counts}, "high")
     return {"ok": True, "alias": alias, "counts": counts}
 
@@ -1132,6 +1217,7 @@ def _op_retention_sweep(body, ctx):
         "attendance": _delete_older(ATT_TABLE, "time_in", cutoff),
         "visitorCodes": _delete_older(CODE_TABLE, "expires_at", (datetime.now(timezone.utc) - timedelta(days=7)).isoformat(), key="code"),
         "failedSignIns": _delete_older(FAILURE_TABLE, "at", (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()),
+        "approvalRequests": _delete_ended_approvals(cutoff),
     }
     _audit(ctx, "retention_sweep", {"olderThanDays": days, "counts": counts}, "high")
     return {"ok": True, "cutoff": cutoff, "counts": counts}

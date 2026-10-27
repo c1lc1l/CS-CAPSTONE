@@ -726,6 +726,85 @@ class AuditFlowTests(unittest.TestCase):
         status, _ = call(self.mod, Recorder(), {"op": "retention_sweep"}, role="professor", user="p@pcu.edu.ph")
         self.assertEqual(status, 403)
 
+    # --- approval requests in the privacy lifecycle (sprint task T-21) ------------------
+
+    def approvals_responder(self, pages):
+        """GETs on approval_requests return successive pages; everything else returns []."""
+        pages = list(pages)
+
+        def responder(method, url, payload):
+            if method == "GET" and "/approval_requests?" in url:
+                return pages.pop(0) if pages else []
+            return []
+        return responder
+
+    def test_erasure_rewrites_every_mention_in_approval_requests_and_keeps_them_linked(self):
+        gone = "gone@pcu.edu.ph"
+        filed = {"id": "req-1", "requester_id": gone,
+                 "action": {"type": "student_hitl_escalation", "payload": {"prompt": "please email my professor", "studentId": "Gone@pcu.edu.ph"}},
+                 "evidence": None,
+                 "decision": {"decidedByUserId": "a@pcu.edu.ph", "decidedAt": 5,
+                              "dispatch": {"target": {"kind": "user", "userId": gone}, "executions": [{"userId": gone, "at": 9}]}},
+                 "comments": [{"byUserId": "a@pcu.edu.ph", "text": "asked GONE@pcu.edu.ph to wait", "at": 6}]}
+        targeted = {"id": "req-2", "requester_id": "a@pcu.edu.ph",
+                    "action": {"type": "lock_cluster", "payload": {"targetUserId": gone, "relativePath": f"sessions/{gone}/notes.txt", "prompt": "admin's own words"}},
+                    "evidence": None, "decision": None, "comments": None}
+        unrelated = {"id": "req-3", "requester_id": "other@pcu.edu.ph", "action": {"type": "x"}, "evidence": None, "decision": None, "comments": None}
+        rec = Recorder(self.approvals_responder([[filed, targeted, unrelated]]))
+        _, out = call(self.mod, rec, {"op": "privacy_erase", "email": "Gone@pcu.edu.ph"}, role="admin", user="a@pcu.edu.ph")
+        self.assertTrue(out["ok"])
+        alias = out["alias"]
+        patches = {c[1].split("id=eq.")[1]: c[2] for c in rec.writes() if c[0] == "PATCH" and "/approval_requests?" in c[1]}
+        self.assertEqual(sorted(patches), ["req-1", "req-2"], "only rows that mention the person are rewritten")
+        self.assertEqual(out["counts"]["approvalRequests"], 2)
+        for rid, new in patches.items():
+            self.assertNotIn("gone@pcu.edu.ph", json.dumps(new).lower(), rid)
+        self.assertEqual(patches["req-1"]["requester_id"], alias, "same alias as the audit rows")
+        self.assertEqual(patches["req-1"]["action"]["payload"]["prompt"], "[erased]", "their own free text is removed")
+        self.assertEqual(patches["req-1"]["decision"]["dispatch"]["executions"][0]["userId"], alias)
+        self.assertEqual(patches["req-1"]["comments"][0]["text"], f"asked {alias} to wait")
+        self.assertEqual(patches["req-1"]["decision"]["decidedByUserId"], "a@pcu.edu.ph", "other people are untouched")
+        self.assertEqual(patches["req-2"]["action"]["payload"]["prompt"], "admin's own words", "only the erased person's text is removed")
+        self.assertEqual(patches["req-2"]["action"]["payload"]["relativePath"], f"sessions/{alias}/notes.txt")
+        self.assertNotIn("id", patches["req-1"], "the request id is never changed, so audit rows stay linked")
+
+    def test_erasure_scans_every_page_of_approval_requests(self):
+        filler = [{"id": f"f{i}", "requester_id": "x@pcu.edu.ph", "action": {}, "evidence": None, "decision": None, "comments": None} for i in range(1000)]
+        late = {"id": "late", "requester_id": "gone@pcu.edu.ph", "action": {}, "evidence": None, "decision": None, "comments": None}
+        rec = Recorder(self.approvals_responder([filler, [late]]))
+        _, out = call(self.mod, rec, {"op": "privacy_erase", "email": "gone@pcu.edu.ph"}, role="admin", user="a@pcu.edu.ph")
+        self.assertEqual(out["counts"]["approvalRequests"], 1)
+        gets = [c[1] for c in rec.calls if c[0] == "GET" and "/approval_requests?" in c[1]]
+        self.assertIn("offset=1000", gets[1])
+
+    def test_retention_deletes_only_approval_requests_whose_whole_life_ended_before_the_cutoff(self):
+        now_ms = datetime.now(timezone.utc).timestamp() * 1000
+        old, recent = now_ms - 200 * 86_400_000, now_ms - 10 * 86_400_000
+        rows = [
+            {"id": "ended", "status": "approved", "decision": {"decidedAt": old, "dispatch": {"executions": [{"at": old}]}}},
+            {"id": "reported-late", "status": "approved", "decision": {"decidedAt": old, "dispatch": {"executions": [{"at": recent}]}}},
+            {"id": "decided-late", "status": "rejected", "decision": {"decidedAt": recent}},
+            {"id": "still-pending", "status": "pending", "decision": None},
+            {"id": "waiting-for-info", "status": "info_requested", "decision": None},
+            {"id": "no-decision-time", "status": "approved", "decision": {}},
+        ]
+        rec = Recorder(self.approvals_responder([rows]))
+        _, out = call(self.mod, rec, {"op": "retention_sweep", "olderThanDays": 90}, role="admin")
+        self.assertEqual(out["counts"]["approvalRequests"], 1)
+        deletes = [c[1] for c in rec.writes() if c[0] == "DELETE" and "/approval_requests?" in c[1]]
+        self.assertEqual(len(deletes), 1)
+        self.assertIn('"ended"', deletes[0])
+        for kept in ("reported-late", "decided-late", "still-pending", "waiting-for-info", "no-decision-time"):
+            self.assertNotIn(kept, deletes[0])
+        get = [c[1] for c in rec.calls if c[0] == "GET" and "/approval_requests?" in c[1]][0]
+        self.assertIn("created_at=lt.", get)
+
+    def test_people_export_includes_the_approval_requests_they_filed(self):
+        rec = Recorder(lambda m, u, p: [])
+        _, out = call(self.mod, rec, {"op": "privacy_export"}, role="student", user="me@pcu.edu.ph")
+        self.assertIn("approvalRequests", out)
+        self.assertTrue(any("/approval_requests?" in c[1] and "requester_id=eq.me%40pcu.edu.ph" in c[1] for c in rec.calls))
+
 
 def _pseudo(mod, email):
     return mod._pseudonym(email)

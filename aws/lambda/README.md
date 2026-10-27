@@ -174,6 +174,11 @@ to stop new sign-ins; rotate a class's codes if a code leaks).
 - `attendance_override_list` / `_set` / `_clear` [admin, professor(own class)]: corrections to present, late, absent or excused; a reason is required
 - `exam_report` [admin, professor(own class)]: counts of blocked copy/paste attempts per student for a time range
 - `privacy_export` [own data for everyone; any person for admin], `privacy_erase` [admin], `retention_sweep` [admin]
+  - Approval requests (code change of 2026-10-28; takes effect when `runa_audit_handler` is redeployed): the export
+    includes the requests a person filed; erasure rewrites every mention of the person in approval requests to the
+    same alias as their audit rows and removes free text they wrote, keeping request ids so audit rows stay linked;
+    retention deletes a request only when it was decided, and its decision and every reported execution happened,
+    before the cutoff. Open requests are never deleted by retention.
 
 **Policy Lambda**
 - `list_blocked_domains` [all], `upsert_blocked_domain` and `delete_blocked_domain` [admin]

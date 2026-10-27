@@ -19,7 +19,8 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 | CL-011 | 2026-10-27 | Fix: two unittest cases missing from the security table | `54ac377` | 37 suites passed (290 JS, 196 Python) |
 | CL-012 | 2026-10-27 | Test evidence for `54ac377` (with the 169-case security table) | `c7e2713` | 37 suites passed (290 JS, 196 Python); 169 of 169 security cases passed |
 | CL-013 | 2026-10-28 | T-18 Issue A: approvals require a cloud-confirmed decision (desktop) | `49ccf5c` | 38 suites passed (309 JS, 196 Python); renderer type check clean |
-| CL-014 | 2026-10-28 | T-18 Issue A: one decision per request in the approvals Lambda (**code only, not deployed**) | see entry | 38 suites passed (309 JS, 202 Python) |
+| CL-014 | 2026-10-28 | T-18 Issue A: one decision per request in the approvals Lambda (**code only, not deployed**) | `4774b8b` | 38 suites passed (309 JS, 202 Python) |
+| CL-015 | 2026-10-28 | T-21 Issue B: approval requests in privacy export, erase and retention (**code only, not deployed**) | see entry | 38 suites passed (309 JS, 206 Python) |
 
 ---
 
@@ -269,4 +270,23 @@ Test counts are taken from the `npm test` output of the commit named in the entr
   - Regression proof: run against the **deployed** handler code (`c7e2713`), the 7 new tests **fail** (2 failures, 5 errors).
   - `npm test`: **38 of 38 suites passed** in 13.8 s; 309 JavaScript and 202 Python tests, 0 failures.
 - **Deployment: NOT done.** Needs explicit authorization. When authorized: `python scripts/package_lambdas.py`, then the printed `aws lambda update-function-code ... --function-name runa_approvals_handler` command with the team's profile, then `node scripts/check_live_readiness.mjs` to confirm the deployed code matches the repository.
-- **Commit:** pending (recorded in CL-015)
+- **Commit:** `4774b8b`
+
+---
+
+## CL-015: approval requests in the privacy lifecycle (Issue B, T-21; NOT deployed)
+
+- **Date:** 2026-10-28
+- **Finding (inspection):** `approval_requests` (`aws/supabase/ALL_MIGRATIONS.sql`: id text primary key, created_at, requester_id, requester_role, action jsonb, risk_tier, evidence jsonb, status, decision jsonb, comments jsonb) can name a person in `requester_id`, in the action payload (a target student, a vault path built from their address, an escalated request's text), in the decision (decider, dispatch target, each PC's execution report) and in comments. `_op_privacy_export`, `_op_privacy_erase` and `_op_retention_sweep` in `aws/lambda/runa_audit_handler.py` did not touch the table. `audit_log.approval_id` points at requests by value; there is no foreign key.
+- **Design, chosen to keep accountability and links intact:**
+  - **Erase:** every approval row that mentions the person anywhere is rewritten, replacing the address (any letter case) with the **same one-way alias** the erase already gives their audit rows. Free text the person wrote (the escalated request in `action.payload.prompt`) becomes `[erased]`. Request ids never change, so audit rows that point at a request stay linked, and decisions stay attributable to a pseudonym.
+  - **Retention:** a request is deleted only when it was **decided before the cutoff and its decision and every reported execution also happened before it**. Then the audit rows about it are older than the cutoff too and are deleted by the same sweep, so no kept audit row points at a deleted request. Open requests (pending, waiting for information) are never deleted by retention.
+  - **Export:** "Download my data" now includes the requests the person filed.
+- **Files:** `aws/lambda/runa_audit_handler.py` (`APPROVALS_TABLE`, `_scrub`, `_approval_rows`, `_pseudonymise_approvals`, `_approval_ended_before`, `_delete_ended_approvals`; erase, retention and export call them), `aws/lambda/test_lambdas.py` (4 tests), `aws/lambda/README.md`.
+- **Tests:**
+  - New: erase rewrites every mention in two rows and leaves an unrelated row alone, keeps ids, removes only the erased person's own text, leaves other people's identities; erase reads past the first 1,000 rows; retention deletes only the request whose whole life ended before the cutoff (keeps a late execution report, a late decision, pending, waiting-for-information and a decision without a time); export includes the person's own requests.
+  - Regression proof: against the **deployed** handler code (`c7e2713`) all 4 **fail** (2 failures, 2 errors).
+  - Lambda suite: **178 passed**. `npm test`: **38 of 38 suites passed** in 13.1 s; 309 JavaScript and 206 Python tests, 0 failures.
+- **Limits:** a scan reads at most 20,000 approval rows per erase or sweep (retention keeps the table far smaller). A person named without their address (for example a first name in a comment) is not found. File paths in USB threat details are kept for their security value. Per-PC copies (the local hash-chained audit log, the cached queue) are not erased by a cloud operation; the cached queue is replaced at the next cloud read. No live data was read or changed.
+- **Deployment: NOT done.** Needs explicit authorization: redeploy `runa_audit_handler` the same way as in CL-014.
+- **Commit:** pending (recorded in CL-016)
