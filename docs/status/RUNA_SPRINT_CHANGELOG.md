@@ -18,7 +18,8 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 | CL-010 | 2026-10-27 | Security-case table in the test evidence; RAG minimum analysis (T-14) | `08fb180` | 37 suites passed (289 JS, 196 Python) |
 | CL-011 | 2026-10-27 | Fix: two unittest cases missing from the security table | `54ac377` | 37 suites passed (290 JS, 196 Python) |
 | CL-012 | 2026-10-27 | Test evidence for `54ac377` (with the 169-case security table) | `c7e2713` | 37 suites passed (290 JS, 196 Python); 169 of 169 security cases passed |
-| CL-013 | 2026-10-28 | T-18 Issue A: approvals require a cloud-confirmed decision (desktop) | see entry | 38 suites passed (309 JS, 196 Python); renderer type check clean |
+| CL-013 | 2026-10-28 | T-18 Issue A: approvals require a cloud-confirmed decision (desktop) | `49ccf5c` | 38 suites passed (309 JS, 196 Python); renderer type check clean |
+| CL-014 | 2026-10-28 | T-18 Issue A: one decision per request in the approvals Lambda (**code only, not deployed**) | see entry | 38 suites passed (309 JS, 202 Python) |
 
 ---
 
@@ -253,4 +254,19 @@ Test counts are taken from the `npm test` output of the commit named in the entr
   - If the confirmation read fails after a successful write, the action does not run on the approving PC; a dispatched action still runs on its target. The administrator sees "not confirmed" and can raise the request again.
   - A request **proposed** while offline is still kept on that PC only and disappears at the next cloud read (new limitation L-18). Fixing it needs an upload queue like the audit log's; not done in this sprint.
 - **Chapter 4 evidence:** approval-workflow safety table (B3) from the suite above; the manuscript's offline statement must say approvals need connectivity (M-18).
-- **Commit:** pending (recorded in CL-014)
+- **Commit:** `49ccf5c`
+
+---
+
+## CL-014: one decision per request in the approvals Lambda (Issue A, T-18, server part; NOT deployed)
+
+- **Date:** 2026-10-28
+- **Why:** the desktop fix (CL-013) cannot stop two administrators on two PCs from both deciding the same request within the same second, because the deployed Lambda writes an administrator's rows unconditionally. The same unconditional write lets an older client's stale copy reopen a decided request or erase a target PC's execution report.
+- **Change (`aws/lambda/runa_approvals_handler.py`):** for an administrator, a change to an existing request is applied with a **conditional update** on the status just read (`PATCH ...?id=eq.<id>&status=eq.<status>`). If the request is no longer open, nothing is written and the id is returned in `conflicts`. Decided requests can be neither reopened nor re-decided. Unchanged rows are not rewritten. Only `status`, `decision` and `comments` change; the request itself (action, requester, evidence) stays as filed. New requests are filed as before. Student and professor paths are unchanged. The desktop already reads `conflicts` (CL-013) and still works with the deployed Lambda, which does not send it.
+- **Files:** `aws/lambda/runa_approvals_handler.py`, `aws/lambda/test_lambdas.py` (1 test replaced, 7 added), `aws/lambda/README.md`.
+- **Tests:**
+  - Lambda suite: **174 passed** (was 168). New: decision lands only while open (conditional on the status read); decided meanwhile, so a conflict and no overwrite; stale copy cannot reopen or re-decide; an older admin copy cannot erase an execution report; unchanged rows not rewritten; new admin request filed; a decision cannot rewrite the request or use an unknown status.
+  - Regression proof: run against the **deployed** handler code (`c7e2713`), the 7 new tests **fail** (2 failures, 5 errors).
+  - `npm test`: **38 of 38 suites passed** in 13.8 s; 309 JavaScript and 202 Python tests, 0 failures.
+- **Deployment: NOT done.** Needs explicit authorization. When authorized: `python scripts/package_lambdas.py`, then the printed `aws lambda update-function-code ... --function-name runa_approvals_handler` command with the team's profile, then `node scripts/check_live_readiness.mjs` to confirm the deployed code matches the repository.
+- **Commit:** pending (recorded in CL-015)

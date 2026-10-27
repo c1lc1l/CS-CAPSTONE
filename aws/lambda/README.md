@@ -144,6 +144,10 @@ On top of the per-operation role table, the Lambdas apply ownership rules:
   audit rows (only rostered students' rows, fetched for risk scoring in the desktop's main process).
 - Anyone but an admin can add an approval request but cannot change a decision. A signed-in machine may append
   only its own execution result to an approved request addressed to it.
+- An admin's decision lands only on a request that is still open at that instant (a conditional update on its
+  status). A request someone else decided first, or a stale copy that would reopen or re-decide a decided
+  request, is not written and comes back in `conflicts`. Only the status, decision and comments change; what was
+  requested stays as filed. (Code change of 2026-10-28; takes effect when `runa_approvals_handler` is redeployed.)
 - Admins can do everything above.
 
 What it does not do: with class codes, a student's identity is self-asserted. Whoever knows the code can sign in
@@ -186,7 +190,7 @@ to stop new sign-ins; rotate a class's codes if a code leaks).
 - `consent_get`, `consent_accept` [admin, professor, student]: per-person acceptance of the versioned privacy notice
 
 **Approvals Lambda**
-- `list` [admin, professor, student, filtered by role], `upsert` [admin, professor, student(add only)]
+- `list` [admin, professor, student, filtered by role], `upsert` [admin, professor, student(add only)]; `upsert` answers `{ ok, conflicts: [ids] }`
 
 Sessions issued by the sign-in operations carry `expiresInMs` as well as `expiresAt`; the desktop counts from when it
 receives the answer, so a PC with a wrong clock still ends sessions on time.

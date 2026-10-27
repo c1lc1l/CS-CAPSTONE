@@ -1350,13 +1350,65 @@ class ApprovalTests(unittest.TestCase):
         sent = rec.writes()[0][2][0]
         self.assertEqual((sent["requester_role"], sent["status"]), ("professor", "pending"))
 
-    def test_admin_decisions_are_stored_as_sent(self):
-        rec = Recorder()
-        status, _ = call(self.mod, rec, {"op": "upsert", "rows": [self.row("r4")]}, role="admin")
+    # --- administrator decisions (sprint task T-18: one decision per request) ----------
+
+    def admin_upsert(self, stored, incoming, applied=True):
+        """stored: rows the database holds; applied: whether the conditional PATCH matches a row."""
+        def responder(method, url, payload):
+            if method == "GET":
+                return stored
+            if method == "PATCH":
+                return [{"id": "x"}] if applied else []
+            return None
+        rec = Recorder(responder)
+        status, out = call(self.mod, rec, {"op": "upsert", "rows": incoming}, role="admin")
         self.assertEqual(status, 200)
-        sent = rec.writes()[0][2][0]
-        self.assertEqual((sent["status"], sent["decision"]), ("approved", {"by": "me"}))
-        self.assertEqual([c for c in rec.calls if c[0] == "GET"], [], "admin path needs no lookup")
+        return rec, out
+
+    def test_an_admin_decision_lands_only_while_the_request_is_still_open(self):
+        rec, out = self.admin_upsert([{"id": "r4", "status": "pending", "decision": None, "comments": None}], [self.row("r4")])
+        self.assertEqual(out["conflicts"], [])
+        method, url, payload = rec.writes()[0]
+        self.assertEqual(method, "PATCH")
+        self.assertIn("id=eq.r4", url)
+        self.assertIn("status=eq.pending", url, "conditional on the status just read")
+        self.assertEqual(payload, {"status": "approved", "decision": {"by": "me"}, "comments": [{"t": "x"}]})
+
+    def test_a_request_decided_meanwhile_is_reported_as_a_conflict_not_overwritten(self):
+        _, out = self.admin_upsert([{"id": "r4", "status": "pending", "decision": None, "comments": None}], [self.row("r4")], applied=False)
+        self.assertEqual(out["conflicts"], ["r4"])
+
+    def test_a_stale_copy_cannot_reopen_or_redecide_a_decided_request(self):
+        stored = [{"id": "r4", "status": "approved", "decision": {"by": "first"}, "comments": None}]
+        for incoming in (self.row("r4", status="pending", decision=None, comments=None), self.row("r4", decision={"by": "second"})):
+            rec, out = self.admin_upsert(stored, [incoming])
+            self.assertEqual(rec.writes(), [], "nothing written over a decision")
+            self.assertEqual(out["conflicts"], ["r4"])
+
+    def test_an_execution_report_is_not_erased_by_an_older_admin_copy(self):
+        reported = {"by": "a", "dispatch": {"executions": [{"userId": "s@pcu.edu.ph", "at": 1}]}}
+        rec, out = self.admin_upsert([{"id": "r4", "status": "approved", "decision": reported, "comments": None}],
+                                     [self.row("r4", decision={"by": "a", "dispatch": {"executions": []}}, comments=None)])
+        self.assertEqual(rec.writes(), [])
+        self.assertEqual(out["conflicts"], ["r4"])
+
+    def test_unchanged_rows_resent_by_a_pc_are_not_rewritten(self):
+        stored = [{"id": "r4", "status": "approved", "decision": {"by": "me"}, "comments": [{"t": "x"}]}]
+        rec, out = self.admin_upsert(stored, [self.row("r4")])
+        self.assertEqual((rec.writes(), out["conflicts"]), ([], []))
+
+    def test_a_new_request_from_an_admin_is_filed(self):
+        rec, out = self.admin_upsert([], [self.row("r9", status="pending", decision=None, comments=None)])
+        self.assertEqual(out["conflicts"], [])
+        method, _, payload = rec.writes()[0]
+        self.assertEqual((method, payload[0]["id"], payload[0]["status"]), ("POST", "r9", "pending"))
+
+    def test_a_decision_cannot_rewrite_what_was_requested_or_use_an_unknown_status(self):
+        rec, _ = self.admin_upsert([{"id": "r4", "status": "pending", "decision": None, "comments": None}],
+                                   [self.row("r4", action={"type": "wipe_terminal"}, requesterId="someone@else")])
+        self.assertEqual(set(rec.writes()[0][2]), {"status", "decision", "comments"})
+        rec, out = self.admin_upsert([{"id": "r4", "status": "pending", "decision": None, "comments": None}], [self.row("r4", status="done")])
+        self.assertEqual((rec.writes(), out["conflicts"]), ([], ["r4"]))
 
     def test_the_machine_alone_can_neither_read_nor_write_the_queue(self):
         for body in ({"op": "list"}, {"op": "upsert", "rows": []}):

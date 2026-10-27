@@ -252,11 +252,11 @@ def _op_list(limit: int, ctx):
 
 
 def _existing_rows(ids):
-    """id -> stored row (id, status, decision) for the ids that already exist."""
+    """id -> stored row (id, status, decision, comments) for the ids that already exist."""
     if not ids:
         return {}
     quoted = ",".join('"' + i.replace('"', "") + '"' for i in ids)
-    q = parse.urlencode({"select": "id,status,decision", "id": f"in.({quoted})"})
+    q = parse.urlencode({"select": "id,status,decision,comments", "id": f"in.({quoted})"})
     rows = _http_json("GET", f"{SUPABASE_URL}/rest/v1/{TABLE}?{q}", headers=_headers()) or []
     return {str(r.get("id")): r for r in rows}
 
@@ -298,13 +298,62 @@ def _merge_own_executions(stored, incoming, me):
     return decision
 
 
+OPEN_STATUSES = ("pending", "info_requested")
+STATUSES = OPEN_STATUSES + ("approved", "rejected")
+
+
+def _same(a, b):
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def _admin_decisions(candidates, known):
+    """
+    Applies an administrator's changes to requests that already exist. A decision only lands on a
+    request that is still open in the database at that instant (a conditional update on its status),
+    so two administrators cannot both decide one request, and a stale copy sent by a PC can neither
+    reopen nor re-decide a decided one. Only the status, decision and comments change; what was asked
+    stays as filed. Returns the ids that could not be applied.
+    """
+    conflicts = []
+    for r in candidates:
+        rid = str(r.get("id", ""))
+        stored = known.get(rid)
+        if stored is None:
+            continue
+        status = str(r.get("status") or "pending")
+        unchanged = (
+            status == stored.get("status")
+            and _same(r.get("decision"), stored.get("decision"))
+            and _same(r.get("comments"), stored.get("comments"))
+        )
+        if unchanged:
+            continue
+        if stored.get("status") not in OPEN_STATUSES or status not in STATUSES:
+            conflicts.append(rid)
+            continue
+        applied = _http_json(
+            "PATCH",
+            f"{SUPABASE_URL}/rest/v1/{TABLE}?id=eq.{parse.quote(rid, safe='')}&status=eq.{parse.quote(str(stored.get('status')), safe='')}",
+            payload={"status": status, "decision": r.get("decision"), "comments": r.get("comments")},
+            headers=_headers("return=representation"),
+        )
+        if not applied:
+            conflicts.append(rid)
+    return conflicts
+
+
 def _op_upsert(rows, ctx):
     if not isinstance(rows, list):
         return {"ok": False, "error": "rows must be an array"}
     is_admin = ctx["role"] == "admin"
     candidates = [r for r in rows[-500:] if isinstance(r, dict)]
+    conflicts = []
 
-    if not is_admin:
+    if is_admin:
+        known = _existing_rows([str(r.get("id", "")) for r in candidates if r.get("id")])
+        conflicts = _admin_decisions(candidates, known)
+        candidates = [r for r in candidates if r.get("id") and str(r.get("id")) not in known]
+    else:
         # Machines re-send the whole queue they last read, so most incoming rows are unchanged
         # copies. A non-admin may ADD requests (forced to pending, under their own identity). For a
         # request that already exists, the only thing they may add is their own machine's execution
@@ -362,7 +411,7 @@ def _op_upsert(rows, ctx):
             payload=payload,
             headers=_headers("resolution=merge-duplicates,return=minimal"),
         )
-    return {"ok": True}
+    return {"ok": True, "conflicts": conflicts}
 
 
 def lambda_handler(event, _context):
