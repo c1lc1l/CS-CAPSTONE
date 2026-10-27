@@ -117,7 +117,15 @@ export function parseTestLog(log) {
       failed = f ? [...f[1].matchAll(/(?:failures|errors)=(\d+)/g)].reduce((s, m) => s + Number(m[1]), 0) : 0;
     }
     const status = failedSuites.has(name) || (failed ?? 0) > 0 ? "FAIL" : "PASS";
-    suites.push({ name, kind, total, failed, status });
+    const cases = [
+      ...[...body.matchAll(/^\s+(PASS|FAIL)\s{2}(.+)$/gm)].map((m) => ({ group: name, name: m[2].trim(), result: m[1] })),
+      ...[...body.matchAll(/^(test_\w+) \(([^)]+)\)[^\n]*? \.\.\. (ok|FAIL|ERROR|skipped[^\n]*)$/gm)].map((m) => ({
+        group: m[2].split(".").slice(-2, -1)[0] ?? name,
+        name: m[1],
+        result: m[3] === "ok" ? "PASS" : m[3].startsWith("skipped") ? "SKIP" : "FAIL",
+      })),
+    ];
+    suites.push({ name, kind, total, failed, status, cases });
   }
   const all = text.match(/All (\d+) suites passed in ([\d.]+)s\./);
   const some = text.match(/(\d+) of (\d+) suites FAILED in ([\d.]+)s/);
@@ -127,6 +135,24 @@ export function parseTestLog(log) {
     seconds: all ? Number(all[2]) : some ? Number(some[3]) : null,
     declaredSuites: all ? Number(all[1]) : some ? Number(some[2]) : null,
   };
+}
+
+/** Suites, and Lambda test classes, whose cases make up the security and approval safeguards table. */
+export const SECURITY_SUITES = [
+  "approval authorization", "audit attribution", "audit data minimization", "audit hash chain",
+  "integrity guards", "cloud auth contract", "secrets on the PC", "session policy", "sidecar local token",
+];
+export const SECURITY_LAMBDA_CLASSES = [
+  "AuthBlockTests", "ApprovalTests", "SignInTests", "ClassCodeSignInTests", "MultiKeyTests", "AiTaskAuthTests",
+];
+
+/** The security test cases of a parsed run, in run order. Exported for its test. */
+export function securityCases(parsed) {
+  return parsed.suites.flatMap((s) =>
+    SECURITY_SUITES.includes(s.name)
+      ? s.cases.map((c) => ({ ...c, group: s.name }))
+      : s.cases.filter((c) => SECURITY_LAMBDA_CLASSES.includes(c.group)).map((c) => ({ ...c, group: `lambda: ${c.group}` })),
+  );
 }
 
 function testsReport() {
@@ -158,11 +184,31 @@ function testsReport() {
     "|---|---|---|---|---|---|",
     ...rows,
     "",
+    ...securitySection(parsed),
     `Raw output: [${base}.log](${base}.log)`,
     "",
   ].join("\n"));
   write("automated", `${base}.log`, r.out);
   if (r.status !== 0 || !parsed.allPassed) process.exitCode = 1;
+}
+
+function securitySection(parsed) {
+  const cases = securityCases(parsed);
+  const groups = [...new Set(cases.map((c) => c.group))];
+  return [
+    "## Security and approval safeguards: test cases",
+    "",
+    `${cases.length} cases from the authorization, audit, session and secret-handling suites and the Lambda authorization classes: ${cases.filter((c) => c.result === "PASS").length} passed, ${cases.filter((c) => c.result === "FAIL").length} failed, ${cases.filter((c) => c.result === "SKIP").length} skipped. Python suites that do not print case names are counted in the table above but not listed here.`,
+    "",
+    "| Group | Cases | Passed |",
+    "|---|---|---|",
+    ...groups.map((g) => `| ${g} | ${cases.filter((c) => c.group === g).length} | ${cases.filter((c) => c.group === g && c.result === "PASS").length} |`),
+    "",
+    "| Group | Test case | Result |",
+    "|---|---|---|",
+    ...cases.map((c) => `| ${c.group} | ${c.name.replace(/\|/g, "/")} | ${c.result} |`),
+    "",
+  ];
 }
 
 function sha256(file) {

@@ -14,7 +14,8 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 | CL-006 | 2026-10-27 | T-04 URL model selection re-run with the shipped forest | `10791ce` | offline ML run, reproduced twice; app code unchanged |
 | CL-007 | 2026-10-27 | T-03 read-only live readiness check (script; live run blocked) and T-05 ClamAV plan | `17afce4` | 37 suites passed (287 JS, 196 Python) |
 | CL-008 | 2026-10-27 | Fix: evidence report credited Python results to the wrong suites | `302c0cf` | 37 suites passed (288 JS, 196 Python) |
-| CL-009 | 2026-10-27 | First Chapter 4 evidence set (tests, build checksums, ML tables) | see entry | evidence of `302c0cf`: 37 suites passed (288 JS, 196 Python) |
+| CL-009 | 2026-10-27 | First Chapter 4 evidence set (tests, build checksums, ML tables) | `5adfb13` | evidence of `302c0cf`: 37 suites passed (288 JS, 196 Python) |
+| CL-010 | 2026-10-27 | Security-case table in the test evidence; RAG minimum analysis (T-14) | see entry | 37 suites passed (289 JS, 196 Python) |
 
 ---
 
@@ -192,4 +193,15 @@ Test counts are taken from the `npm test` output of the commit named in the entr
   - `docs/evidence/ml-simulated/behavioural_anomaly_model.md`: thresholds, ROC/PR-AUC, calibration, leakage screen and baseline comparison (class: simulated, synthetic reference dataset).
 - **Every file lists the 2 uncommitted deletions** of the old rationale drafts at the repository root, which do not touch tested code.
 - The raw test log was scanned for credential-like strings before committing; none found.
+- **Commit:** `5adfb13`
+
+---
+
+## CL-010: security-case table in the test evidence; RAG minimum analysis (T-14)
+
+- **Date:** 2026-10-27
+- **Security cases:** the test evidence now lists every case of the authorization, audit, session and secret-handling suites, and of the Lambda authorization test classes (`AuthBlockTests`, `ApprovalTests`, `SignInTests`, `ClassCodeSignInTests`, `MultiKeyTests`, `AiTaskAuthTests`), each with its result. This is the case-by-case table for Chapter 4 B3 ("admin approval enforcement and security safeguards").
+- **RAG analysis:** `docs/status/RUNA_RAG_MINIMUM.md` identifies the five smallest changes (relevance floor, visible sources, grounding recorded as IDs, team-curated academic content, a retrieval check on a team-written question list), what each needs, acceptance criteria, and what Chapter 4 may claim with or without them. No code changed: the Lambda part needs redeploy authorization and the content and question list must come from the team.
+- **Files:** `scripts/evidence_report.mjs` (`securityCases`, case parsing), `scripts/evidence_report.test.mjs` (1 new test, 1 updated), `docs/status/RUNA_RAG_MINIMUM.md` (new), `docs/status/RUNA_DEADLINE_SPRINT.md` (T-14 status).
+- **Tests:** `npm test`: **37 of 37 suites passed** in 16.8 s; 289 JavaScript tests and 196 Python tests, 0 failures. Evidence parser suite: 6 passed.
 - **Commit:** pending (recorded in the next entry)

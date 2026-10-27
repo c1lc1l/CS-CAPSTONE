@@ -6,7 +6,7 @@
  */
 
 import assert from "node:assert/strict";
-import { parseTestLog, runMerged } from "./evidence_report.mjs";
+import { parseTestLog, runMerged, securityCases } from "./evidence_report.mjs";
 
 let passed = 0;
 let failed = 0;
@@ -71,9 +71,9 @@ test("a green run is read suite by suite with exact counts", () => {
   assert.equal(r.allPassed, true);
   assert.equal(r.seconds, 23.2);
   assert.deepEqual(r.suites, [
-    { name: "audit hash chain", kind: "JavaScript", total: 14, failed: 0, status: "PASS" },
-    { name: "sql bundle is current", kind: "check", total: null, failed: null, status: "PASS" },
-    { name: "lambda handlers", kind: "Python unittest", total: 168, failed: 0, status: "PASS" },
+    { name: "audit hash chain", kind: "JavaScript", total: 14, failed: 0, status: "PASS", cases: [{ group: "audit hash chain", name: "a", result: "PASS" }] },
+    { name: "sql bundle is current", kind: "check", total: null, failed: null, status: "PASS", cases: [] },
+    { name: "lambda handlers", kind: "Python unittest", total: 168, failed: 0, status: "PASS", cases: [{ group: "T", name: "test_x", result: "PASS" }] },
   ]);
 });
 
@@ -97,6 +97,29 @@ test("stdout and stderr are captured in the order they were written (unittest re
   const r = runMerged(`node -e "${script}"`);
   assert.equal(r.status, 0);
   assert.deepEqual(parseTestLog(r.out).suites.map((s) => [s.name, s.total]), [["a", 2], ["b", 3]]);
+});
+
+test("security cases are listed by name with their result, from JS suites and Lambda auth classes only", () => {
+  const log = `
+=== approval authorization ===
+  PASS  a student cannot approve
+  FAIL  agent:approve checks the administrator first
+
+=== exam mode ===
+  PASS  not a security case
+
+=== lambda handlers ===
+test_forged_role_ignored (__main__.AuthBlockTests.test_forged_role_ignored) ... ok
+test_student_cannot_decide (__main__.ApprovalTests.test_student_cannot_decide) ... FAIL
+test_paging (__main__.AuditPagingAndLateInsertTests.test_paging) ... ok
+Ran 3 tests in 0.1s
+`;
+  assert.deepEqual(securityCases(parseTestLog(log)), [
+    { group: "approval authorization", name: "a student cannot approve", result: "PASS" },
+    { group: "approval authorization", name: "agent:approve checks the administrator first", result: "FAIL" },
+    { group: "lambda: AuthBlockTests", name: "test_forged_role_ignored", result: "PASS" },
+    { group: "lambda: ApprovalTests", name: "test_student_cannot_decide", result: "FAIL" },
+  ]);
 });
 
 test("a run that never reached the suites is not a pass", () => {
