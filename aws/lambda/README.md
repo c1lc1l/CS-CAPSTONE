@@ -147,7 +147,7 @@ On top of the per-operation role table, the Lambdas apply ownership rules:
 - An admin's decision lands only on a request that is still open at that instant (a conditional update on its
   status). A request someone else decided first, or a stale copy that would reopen or re-decide a decided
   request, is not written and comes back in `conflicts`. Only the status, decision and comments change; what was
-  requested stays as filed. (Code change of 2026-10-28; takes effect when `runa_approvals_handler` is redeployed.)
+  requested stays as filed. (Code change of 2026-10-27; takes effect when `runa_approvals_handler` is redeployed.)
 - Admins can do everything above.
 
 What it does not do: with class codes, a student's identity is self-asserted. Whoever knows the code can sign in
@@ -174,7 +174,7 @@ to stop new sign-ins; rotate a class's codes if a code leaks).
 - `attendance_override_list` / `_set` / `_clear` [admin, professor(own class)]: corrections to present, late, absent or excused; a reason is required
 - `exam_report` [admin, professor(own class)]: counts of blocked copy/paste attempts per student for a time range
 - `privacy_export` [own data for everyone; any person for admin], `privacy_erase` [admin], `retention_sweep` [admin]
-  - Approval requests (code change of 2026-10-28; takes effect when `runa_audit_handler` is redeployed): the export
+  - Approval requests (code change of 2026-10-27; takes effect when `runa_audit_handler` is redeployed): the export
     includes the requests a person filed; erasure rewrites every mention of the person in approval requests to the
     same alias as their audit rows and removes free text they wrote, keeping request ids so audit rows stay linked;
     retention deletes a request only when it was decided, and its decision and every reported execution happened,

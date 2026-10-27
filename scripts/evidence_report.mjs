@@ -140,9 +140,11 @@ export function parseTestLog(log) {
 
 /** Suites, and Lambda test classes, whose cases make up the security and approval safeguards table. */
 export const SECURITY_SUITES = [
-  "approval authorization", "audit attribution", "audit data minimization", "audit hash chain",
-  "integrity guards", "cloud auth contract", "secrets on the PC", "session policy", "sidecar local token",
+  "approval authorization", "approval decisions (offline, duplicates)", "audit attribution", "audit data minimization",
+  "audit hash chain", "integrity guards", "cloud auth contract", "secrets on the PC", "session policy", "sidecar local token",
 ];
+/** Privacy cases inside the audit Lambda's general test class (export, erasure, retention). */
+const PRIVACY_CASE = /privacy|erasure|retention|export/;
 export const SECURITY_LAMBDA_CLASSES = [
   "AuthBlockTests", "ApprovalTests", "SignInTests", "ClassCodeSignInTests", "MultiKeyTests", "AiTaskAuthTests",
 ];
@@ -186,7 +188,9 @@ export function securityCases(parsed) {
   return parsed.suites.flatMap((s) =>
     SECURITY_SUITES.includes(s.name)
       ? s.cases.map((c) => ({ ...c, group: s.name }))
-      : s.cases.filter((c) => SECURITY_LAMBDA_CLASSES.includes(c.group)).map((c) => ({ ...c, group: `lambda: ${c.group}` })),
+      : s.cases
+          .filter((c) => SECURITY_LAMBDA_CLASSES.includes(c.group) || (c.group === "AuditFlowTests" && PRIVACY_CASE.test(c.name)))
+          .map((c) => ({ ...c, group: c.group === "AuditFlowTests" ? "lambda: privacy lifecycle" : `lambda: ${c.group}` })),
   );
 }
 

@@ -1,7 +1,7 @@
 # RUNA: minimal ClamAV integration plan (decision D-1)
 
 **Status:** proposal for adviser approval; **decision D-1 is still open**. **No ClamAV code exists.** Until acceptance tests M-1 to M-4 below pass on a real PC, RUNA must be described as having an EICAR test-signature check, not ClamAV scanning.
-**Date:** 2026-10-27; minimum safe implementation and acceptance tests revised 2026-10-28
+**Date:** 2026-10-27; minimum safe implementation and acceptance tests revised 2026-10-27
 **Goal:** real signature scanning of removable media on Windows lab PCs, a visible signature version and age, and safe handling when the scanner is missing or fails. Nothing more.
 
 ## 1. What exists today
@@ -44,7 +44,7 @@
 
 Containment stays drive ejection after approval. Moving files into a quarantine folder (`clamscan --move`) changes a student's drive irreversibly, so it is not proposed for the sprint.
 
-## 5. Minimum safe implementation (revised 2026-10-28)
+## 5. Minimum safe implementation (revised 2026-10-27)
 
 Review of the first draft found two gaps that matter for safety:
 

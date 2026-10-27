@@ -5,13 +5,13 @@
 **Baseline:** the audit reports in this folder, chiefly [RUNA_MASTER_PENDING_TASKS.md](RUNA_MASTER_PENDING_TASKS.md) (S-xx, M-xx, E-xx IDs) and [RUNA_MANUSCRIPT_SOFTWARE_TRACEABILITY.md](RUNA_MANUSCRIPT_SOFTWARE_TRACEABILITY.md) (C-xx IDs).
 **Change log:** [RUNA_SPRINT_CHANGELOG.md](RUNA_SPRINT_CHANGELOG.md) (files, tests, results, commit hashes for every change).
 
-## Progress (Wed Oct 28)
+## Progress (Tue Oct 27, evening: ahead of the Oct 28 milestone)
 
 - **Closed in code:** Issue A offline approvals (desktop, CL-013), Issue A two-administrator race (approvals Lambda, CL-014), Issue B approval records in export, erase and retention (audit Lambda, CL-015). The two Lambda changes are **not deployed**.
 - **ClamAV:** D-1 still open. The plan now defines the minimum safe implementation and acceptance tests ([RUNA_CLAMAV_PLAN.md](RUNA_CLAMAV_PLAN.md) sections 5 and 6). ClamAV is **not implemented** and must not be described as working.
 - **Release status:** see the release-blocker register below. The Oct 31 release candidate must not be built while P0 items remain open.
 
-## Release-blocker register (2026-10-28)
+## Release-blocker register (2026-10-27, evening)
 
 ### A. Code fixes (closed in the repository)
 
@@ -208,4 +208,4 @@ Nothing in `docs/evidence/field/` is created before authorized field testing.
 | D-3 | pending | | |
 | D-4 | pending | | |
 | D-5 | pending | | |
-| D-6 | **A**: approvals require a cloud-confirmed decision; offline approve, reject and request-info are refused | Team instruction | 2026-10-28 (implemented in CL-013; server half CL-014) |
+| D-6 | **A**: approvals require a cloud-confirmed decision; offline approve, reject and request-info are refused | Team instruction | 2026-10-27 (implemented in CL-013; server half CL-014) |

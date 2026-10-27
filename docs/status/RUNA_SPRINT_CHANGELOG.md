@@ -18,10 +18,11 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 | CL-010 | 2026-10-27 | Security-case table in the test evidence; RAG minimum analysis (T-14) | `08fb180` | 37 suites passed (289 JS, 196 Python) |
 | CL-011 | 2026-10-27 | Fix: two unittest cases missing from the security table | `54ac377` | 37 suites passed (290 JS, 196 Python) |
 | CL-012 | 2026-10-27 | Test evidence for `54ac377` (with the 169-case security table) | `c7e2713` | 37 suites passed (290 JS, 196 Python); 169 of 169 security cases passed |
-| CL-013 | 2026-10-28 | T-18 Issue A: approvals require a cloud-confirmed decision (desktop) | `49ccf5c` | 38 suites passed (309 JS, 196 Python); renderer type check clean |
-| CL-014 | 2026-10-28 | T-18 Issue A: one decision per request in the approvals Lambda (**code only, not deployed**) | `4774b8b` | 38 suites passed (309 JS, 202 Python) |
-| CL-015 | 2026-10-28 | T-21 Issue B: approval requests in privacy export, erase and retention (**code only, not deployed**) | `5cd1f6a` | 38 suites passed (309 JS, 206 Python) |
-| CL-016 | 2026-10-28 | ClamAV minimum safe implementation and acceptance tests (plan only); functional-area evidence table; release-blocker register; limitations | see entry | 38 suites passed (310 JS, 206 Python) |
+| CL-013 | 2026-10-27 | T-18 Issue A: approvals require a cloud-confirmed decision (desktop) | `49ccf5c` | 38 suites passed (309 JS, 196 Python); renderer type check clean |
+| CL-014 | 2026-10-27 | T-18 Issue A: one decision per request in the approvals Lambda (**code only, not deployed**) | `4774b8b` | 38 suites passed (309 JS, 202 Python) |
+| CL-015 | 2026-10-27 | T-21 Issue B: approval requests in privacy export, erase and retention (**code only, not deployed**) | `5cd1f6a` | 38 suites passed (309 JS, 206 Python) |
+| CL-016 | 2026-10-27 | ClamAV minimum safe implementation and acceptance tests (plan only); functional-area evidence table; release-blocker register; limitations | `adcf000` | 38 suites passed (310 JS, 206 Python) |
+| CL-017 | 2026-10-27 | Fix: security table missed the new approval and privacy tests; record dates corrected | see entry | 38 suites passed (310 JS, 206 Python) |
 
 ---
 
@@ -237,7 +238,7 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 
 ## CL-013: approvals require a cloud-confirmed decision (Issue A, T-18, desktop part)
 
-- **Date:** 2026-10-28
+- **Date:** 2026-10-27
 - **Defect:** an administrator could approve while the cloud was unreachable. The decision was saved on that PC only and the action ran there; the next cloud read put the request back to "pending", so it could be approved and run a second time. Decisions were also written by re-sending the PC's whole cached queue with administrator rights, so a stale copy could put other, already decided requests back to "pending".
 - **Fix (smallest safe change, no cloud change needed):** approve, reject and request-info go through `decideInCloud` (`electron/approvalDecision.ts`):
   1. the signed-in administrator is checked before anything is read (unchanged rules from T-01);
@@ -262,7 +263,7 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 
 ## CL-014: one decision per request in the approvals Lambda (Issue A, T-18, server part; NOT deployed)
 
-- **Date:** 2026-10-28
+- **Date:** 2026-10-27
 - **Why:** the desktop fix (CL-013) cannot stop two administrators on two PCs from both deciding the same request within the same second, because the deployed Lambda writes an administrator's rows unconditionally. The same unconditional write lets an older client's stale copy reopen a decided request or erase a target PC's execution report.
 - **Change (`aws/lambda/runa_approvals_handler.py`):** for an administrator, a change to an existing request is applied with a **conditional update** on the status just read (`PATCH ...?id=eq.<id>&status=eq.<status>`). If the request is no longer open, nothing is written and the id is returned in `conflicts`. Decided requests can be neither reopened nor re-decided. Unchanged rows are not rewritten. Only `status`, `decision` and `comments` change; the request itself (action, requester, evidence) stays as filed. New requests are filed as before. Student and professor paths are unchanged. The desktop already reads `conflicts` (CL-013) and still works with the deployed Lambda, which does not send it.
 - **Files:** `aws/lambda/runa_approvals_handler.py`, `aws/lambda/test_lambdas.py` (1 test replaced, 7 added), `aws/lambda/README.md`.
@@ -277,7 +278,7 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 
 ## CL-015: approval requests in the privacy lifecycle (Issue B, T-21; NOT deployed)
 
-- **Date:** 2026-10-28
+- **Date:** 2026-10-27
 - **Finding (inspection):** `approval_requests` (`aws/supabase/ALL_MIGRATIONS.sql`: id text primary key, created_at, requester_id, requester_role, action jsonb, risk_tier, evidence jsonb, status, decision jsonb, comments jsonb) can name a person in `requester_id`, in the action payload (a target student, a vault path built from their address, an escalated request's text), in the decision (decider, dispatch target, each PC's execution report) and in comments. `_op_privacy_export`, `_op_privacy_erase` and `_op_retention_sweep` in `aws/lambda/runa_audit_handler.py` did not touch the table. `audit_log.approval_id` points at requests by value; there is no foreign key.
 - **Design, chosen to keep accountability and links intact:**
   - **Erase:** every approval row that mentions the person anywhere is rewritten, replacing the address (any letter case) with the **same one-way alias** the erase already gives their audit rows. Free text the person wrote (the escalated request in `action.payload.prompt`) becomes `[erased]`. Request ids never change, so audit rows that point at a request stay linked, and decisions stay attributable to a pseudonym.
@@ -296,11 +297,23 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 
 ## CL-016: ClamAV minimum safe implementation (plan), functional evidence table, release-blocker register
 
-- **Date:** 2026-10-28
+- **Date:** 2026-10-27
 - **ClamAV (D-1 still open, nothing implemented):** review of `docs/status/RUNA_CLAMAV_PLAN.md` found two safety gaps in the first draft: the USB check shares a pass with blocked-site enforcement, so a slow ClamAV scan would delay it; and files ClamAV skips at its size limits could let a drive look clean. Sections 5 and 6 now define the minimum safe implementation (scanner discovery, signature age, limits with limit breaches reported, a strict "clean only on exit 0 with no findings" rule, an independent USB cycle, the health readout) and two tiers of acceptance tests: A-1 to A-8 automated with a fake scanner, M-1 to M-5 on a lab PC with ClamAV. Only M-1 to M-4 can show ClamAV works.
 - **Evidence tooling:** the test report now has a "Functional areas" table (each suite mapped to a module; an unmapped suite shows as "Other"). One new parser test (8 in total).
 - **Limitations register:** L-10 fixed in desktop code (server half awaits redeploy); L-14 fixed in code (awaits redeploy); new L-18 (offline proposals stay on the PC and are lost) and L-19 (a cloud erase does not reach per-PC copies).
 - **Sprint plan:** D-6 recorded as decided (approvals require the cloud); T-18 and T-21 statuses; a release-blocker register that separates code fixes, production-deployment blockers and external decisions; and the Oct 31 release-candidate checklist.
 - **Files:** `docs/status/RUNA_CLAMAV_PLAN.md`, `scripts/evidence_report.mjs`, `scripts/evidence_report.test.mjs`, `docs/evidence/limitations.md`, `docs/status/RUNA_DEADLINE_SPRINT.md`.
 - **Tests:** `npm test`: **38 of 38 suites passed** in 13.3 s; 310 JavaScript and 206 Python tests, 0 failures.
-- **Commit:** pending (recorded in CL-017)
+- **Commit:** `adcf000`
+
+---
+
+## CL-017: security table missed the new tests; record dates corrected
+
+- **Date:** 2026-10-27
+- **Defect (found by checking the generated file against the new evidence index):** the security and approval table was built from a fixed list of suites. The new "approval decisions (offline, duplicates)" suite was not on it, and the four Issue B privacy tests sit in the audit Lambda's general test class, so neither appeared. The evidence generated on `adcf000` was never committed and has been deleted.
+- **Fix:** the new suite is on the list, and audit-Lambda test cases about export, erasure, retention or privacy are listed as "lambda: privacy lifecycle". The parser test covers both.
+- **Record dates corrected:** entries CL-013 to CL-016, the sprint plan's progress and register headings, the D-6 decision and the ClamAV plan said 2026-10-28; the work was done on the evening of 2026-10-27 (system clock and commit times), ahead of the Oct 28 milestone. Schedule dates are unchanged.
+- **Files:** `scripts/evidence_report.mjs`, `scripts/evidence_report.test.mjs`, `docs/status/RUNA_SPRINT_CHANGELOG.md`, `docs/status/RUNA_DEADLINE_SPRINT.md`, `docs/status/RUNA_CLAMAV_PLAN.md`, `aws/lambda/README.md`, `docs/evidence/README.md`.
+- **Tests:** `npm test`: **38 of 38 suites passed** in 13.3 s; 310 JavaScript and 206 Python tests, 0 failures.
+- **Commit:** pending (recorded in CL-018)

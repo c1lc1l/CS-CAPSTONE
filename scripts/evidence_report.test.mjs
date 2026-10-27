@@ -112,13 +112,16 @@ test("security cases are listed by name with their result, from JS suites and La
 test_forged_role_ignored (__main__.AuthBlockTests.test_forged_role_ignored) ... ok
 test_student_cannot_decide (__main__.ApprovalTests.test_student_cannot_decide) ... FAIL
 test_paging (__main__.AuditPagingAndLateInsertTests.test_paging) ... ok
-Ran 3 tests in 0.1s
+test_erasure_rewrites_approvals (__main__.AuditFlowTests.test_erasure_rewrites_approvals) ... ok
+test_attendance_rules (__main__.AuditFlowTests.test_attendance_rules) ... ok
+Ran 5 tests in 0.1s
 `;
   assert.deepEqual(securityCases(parseTestLog(log)), [
     { group: "approval authorization", name: "a student cannot approve", result: "PASS" },
     { group: "approval authorization", name: "agent:approve checks the administrator first", result: "FAIL" },
     { group: "lambda: AuthBlockTests", name: "test_forged_role_ignored", result: "PASS" },
     { group: "lambda: ApprovalTests", name: "test_student_cannot_decide", result: "FAIL" },
+    { group: "lambda: privacy lifecycle", name: "test_erasure_rewrites_approvals", result: "PASS" },
   ]);
 });
 
