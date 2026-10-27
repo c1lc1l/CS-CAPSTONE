@@ -5,6 +5,14 @@
 **Baseline:** the audit reports in this folder, chiefly [RUNA_MASTER_PENDING_TASKS.md](RUNA_MASTER_PENDING_TASKS.md) (S-xx, M-xx, E-xx IDs) and [RUNA_MANUSCRIPT_SOFTWARE_TRACEABILITY.md](RUNA_MANUSCRIPT_SOFTWARE_TRACEABILITY.md) (C-xx IDs).
 **Change log:** [RUNA_SPRINT_CHANGELOG.md](RUNA_SPRINT_CHANGELOG.md) (files, tests, results, commit hashes for every change).
 
+## Progress (end of Tue Oct 27)
+
+- **Done:** T-01 approval authorization fix, T-13 audit attribution guard, T-02 audit data minimization, T-04 URL model-selection re-run, T-07 evidence tooling and first evidence set, T-05 ClamAV plan, T-14 RAG analysis. Details and commit hashes: [RUNA_SPRINT_CHANGELOG.md](RUNA_SPRINT_CHANGELOG.md).
+- **Tests on the latest code commit (`54ac377`):** 37 of 37 suites, 290 JavaScript and 196 Python tests, all passed; 169 of 169 security cases passed.
+- **Blocked:** T-03 live check (AWS login session expired on this PC; run `aws login --profile Marika`, then `node scripts/check_live_readiness.mjs`).
+- **Waiting on decisions D-1 to D-6** (section 2) before T-05 code, T-16, T-17, T-18 and the manuscript method changes.
+- **The released exe (2026-10-15) predates every sprint fix.** Field testing must use the release candidate built on Oct 31 (T-06).
+
 ## Ground rules
 
 - **Scope freeze.** No new architectural components, multi-step agent orchestration, preventive network filtering, directory sync, new ML architectures, campus-wide rollout or cosmetic redesigns, unless a release-blocking defect requires it.

@@ -1,0 +1,712 @@
+
+> pcu-lab-portal@1.0.0 test
+> npm run build:electron && node scripts/run_tests.mjs
+
+
+> pcu-lab-portal@1.0.0 build:electron
+> tsc -p tsconfig.electron.json
+
+
+=== audit hash chain ===
+audit chain
+  PASS  an untampered chain verifies
+  PASS  first row anchors to genesis
+  PASS  each row links to its predecessor
+  PASS  MODIFIED row content is detected
+  PASS  changing the actor on a row is detected
+  PASS  DELETED row is detected
+  PASS  REORDERED rows are detected
+  PASS  re-sealing a tampered row still breaks the chain (cannot be patched locally)
+  PASS  truncated window still verifies (retention cap does not false-positive)
+  PASS  legacy rows without hashes do not false-positive
+  PASS  chain re-anchors after legacy rows
+  PASS  empty log verifies
+  PASS  changing a row's workstationId breaks the chain
+  PASS  rows without workstationId hash exactly as they did before the field existed
+
+14 passed, 0 failed
+
+=== exam mode ===
+examMode
+  PASS  isExamActive needs enabled, matching lab, and an unexpired end
+  PASS  formatKinds reports kinds, never contents
+  PASS  starting exam mode locks quit, notifies, and logs once
+  PASS  tick clears a non-empty clipboard and leaves an empty one alone
+  PASS  tick does nothing when exam mode is off
+  PASS  an asynchronous clipboard (Electron 44) is cleared the same way, one question at a time
+  PASS  blocked-clipboard audit rows are rate limited and counted
+  PASS  audit rows never contain clipboard contents
+  PASS  exam mode ends when the cloud turns it off, flushing pending blocks
+  PASS  an expired end time unlocks even if the cloud is unreachable
+  PASS  a failing lookup keeps the lock until the last known end time
+  PASS  stop() releases the quit lock
+  PASS  onActiveChange fires once on start and once on end, and on stop()
+  PASS  exam mode for another lab does not affect this machine
+
+14 passed, 0 failed
+
+=== clipboard history ===
+clipboardHistory
+  PASS  parseRegQuery reads the DWORD and returns null when absent
+  PASS  history that was ON is turned off, then restored to ON
+  PASS  history that the user had turned OFF stays off after restore
+  PASS  a value that never existed is deleted again, not left as 0
+  PASS  a failed write is reported, never claimed as success
+  PASS  readBackup treats an unreadable key as absent
+
+6 passed, 0 failed
+
+=== station designation ===
+stationDesignation
+  PASS  accepts a valid comlab and PC label and normalizes case/whitespace
+  PASS  rejects unknown comlabs
+  PASS  rejects malformed PC labels
+  PASS  a label held by another machine in the same lab is a conflict
+  PASS  the same label in another lab, or on the same machine, is not a conflict
+  PASS  registered-but-unassigned machines do not hold a label
+  PASS  a valid central assignment overrides the local profile and marks it managed
+  PASS  no assignment, an unassigned record, or an invalid record keeps the local profile
+  PASS  stationProblems lists unassigned machines and duplicate labels
+
+9 passed, 0 failed
+
+=== dispatch targets ===
+dispatchTarget
+  PASS  a lock aimed at one PC routes to that station, not the whole lab
+  PASS  a named student wins over a named PC, which wins over the lab
+  PASS  an unaddressed containment action falls back to lab 08, as before
+  PASS  blank targets are ignored rather than treated as addresses
+  PASS  a missing PC label falls back to the hostname for display
+  PASS  actions that are not containment run where approved, except a student's own vault request
+  PASS  only the addressed machine claims a station-targeted action
+  PASS  user and lab targets are matched as before
+  PASS  descriptions name the PC and the machine
+  PASS  a USB quarantine raised by a student PC is sent back to that PC; an unaddressed one stays put
+
+10 passed, 0 failed
+
+=== google sign-in ===
+googleSignIn
+  PASS  PKCE: the challenge is the SHA-256 of the verifier, and values never repeat
+  PASS  the sign-in URL asks for the right things and always shows the account chooser
+  PASS  happy path: returns the ID token and the nonce it must contain
+  PASS  the redirect target is loopback only
+  PASS  a redirect with the wrong state is rejected and the code is never exchanged
+  PASS  the person cancelling in Google is reported as denied
+  PASS  a redirect with no code fails cleanly
+  PASS  nobody finishing in time times out and frees the port
+  PASS  cancel() ends a pending sign-in
+  PASS  a repeated hit on the callback link does not change the result
+  PASS  other paths on the loopback server are 404
+  PASS  the callback page tells the person what to do
+  PASS  missing Google configuration fails before anything is opened
+  PASS  a browser that cannot be launched is reported, and the listener is released
+  PASS  Google refusing the code exchange is reported without an ID token
+  PASS  a failing network during the exchange is reported, not thrown raw
+  PASS  the private-browser choice prefers Chrome incognito, then Edge InPrivate, else nothing
+
+17 passed, 0 failed
+
+=== session policy ===
+sessionPolicy
+  PASS  a session is expired at and after its expiry, never before; no session is never expired
+  PASS  a student is warned, then signed out, as they sit idle
+  PASS  staff on an unassigned PC (office, instructor desk) are not signed out for being idle
+  PASS  staff left idle on an assigned lab PC are signed out after an hour, so the next student cannot inherit them
+  PASS  no idle sign-out while an exam is running on this PC
+  PASS  custom limits are honoured
+  PASS  the sign-in gate is up only when enabled, nobody is signed in, and the cloud is reachable
+  PASS  the gate opens by itself if the cloud has been unreachable too long, so a class is never stranded
+  PASS  MachineGuid is read from reg output and lower-cased; garbage gives empty
+
+9 passed, 0 failed
+
+=== cloud auth contract ===
+cloudAuth
+  PASS  headers carry the app key and, when signed in, the session token
+  PASS  before sign-in there is no token header at all
+  PASS  the desktop never states a role or a user itself
+  PASS  a missing key fails loudly with a fix, instead of sending a request that will be refused
+  PASS  only a 401 with a session error means 'sign in again'
+  PASS  the header names are exactly the ones every Lambda reads
+  PASS  headers built by the desktop are accepted by the real Lambda, and the token decides the role
+  PASS  only a throttle (429) is retried, with growing, jittered waits
+  PASS  the server's clock offset comes from the Date header and the round trip
+
+9 passed, 0 failed
+
+=== packaged config ===
+packagedConfig
+  PASS  a complete config is accepted
+  PASS  the AI url is optional, the key is not
+  PASS  secrets that belong on the Lambdas are refused, by name
+  PASS  example and short keys are refused
+  PASS  the app holds one key; the Lambda's comma-separated list is not copied into it
+  PASS  bad input is reported, not thrown
+  PASS  keys starting with an underscore are comments
+  PASS  a real environment variable wins over the built-in value; blanks do not
+  PASS  only whitelisted keys are ever written to the environment
+
+9 passed, 0 failed
+
+=== secrets on the PC ===
+secrets on the PC
+  PASS  the only built-in settings are the shared key and the AI url
+  PASS  the desktop's main process reads no environment variable that looks like a secret, except the shared key
+  PASS  the renderer never reads the environment
+  PASS  class sign-in codes are not written to the PC's class cache
+  PASS  the build config holding the shared key is never committed
+  PASS  the Lambda that hands the PC its sign-in options never includes its own secrets
+
+6 passed, 0 failed
+
+=== offline audit uploads ===
+auditUpload
+  PASS  a row written with nobody signed in goes up as the machine's own row
+  PASS  a row whose session is still valid goes up with that session's token, not whoever is signed in now
+  PASS  a row whose session ended (or is about to) goes up as a late insert carrying its own token
+  PASS  only refusals of the row itself are permanent; network and server errors are retried
+  PASS  the queue keeps one entry per row and drops the oldest past the limit
+
+5 passed, 0 failed
+
+=== audit paging ===
+auditPaging
+  PASS  stops at `since` and leaves older rows out
+  PASS  rows sharing the boundary timestamp are not lost between pages
+  PASS  a page of identical timestamps cannot loop forever
+  PASS  reports an incomplete read when the page limit stops it
+  PASS  pages back past the per-call limit until the start of the window
+
+5 passed, 0 failed
+
+=== integrity guards ===
+integrity
+  PASS  reading the audit log never saves the merged cloud copy over this PC's chain
+  PASS  a chain built the way logEvent builds it verifies, and survives being displayed merged
+  PASS  a log broken by the old bug is set aside once and a fresh chain starts
+  PASS  quitting Runa ends the session
+  PASS  a session left from before a restart is ended before any window opens
+  PASS  a sidecar that stops is restarted, reported, and not restarted when Runa itself stops it
+  PASS  the sign-in form's file area belongs to the person signed in
+
+7 passed, 0 failed
+
+=== approval authorization ===
+approval authorization
+  PASS  a student cannot approve, even a pending request
+  PASS  a professor cannot approve
+  PASS  nobody signed in cannot approve
+  PASS  an administrator approves a student's request in the administrator's own name
+  PASS  a non-administrator learns nothing about the request: the role is checked first
+  PASS  a decided or missing request cannot be approved
+  PASS  a request raised under a non-admin role cannot be approved by the same person (any letter case)
+  PASS  an administrator's own administrator request may still be approved by them (rule unchanged)
+  PASS  only an administrator may reject or ask for more information
+  PASS  the requester of a proposal is the person signed in, never a role the renderer claims
+  PASS  agent:approve checks the signed-in administrator before it writes the queue or executes
+  PASS  agent:reject and agent:request-info check the administrator before touching the queue
+  PASS  agent:propose takes the requester from the session before classifying or executing
+
+13 passed, 0 failed
+
+=== audit attribution ===
+audit attribution
+  PASS  a student writes a row about themselves
+  PASS  a student's own row matches in any letter case
+  PASS  a student cannot write a row as an administrator
+  PASS  a student cannot claim the admin role for their own id
+  PASS  a student cannot write a row as another student
+  PASS  a student may write machine rows
+  PASS  a student may write assistant rows
+  PASS  a missing actor counts as unknown and is allowed in the writer's role
+  PASS  an assistant row cannot name another person
+  PASS  a professor writes rows about themselves
+  PASS  a professor cannot write student rows
+  PASS  an administrator may write any row
+  PASS  with nobody signed in, machine rows are allowed
+  PASS  with nobody signed in, a missing role defaults to the machine
+  PASS  with nobody signed in, student rows are refused
+  PASS  the desktop rule gives the same answer as the audit Lambda on every case
+  PASS  audit:log applies the rule before anything is logged
+
+17 passed, 0 failed
+
+=== audit data minimization ===
+audit data minimization
+  PASS  a file read through the assistant keeps its path and size in the audit row, not its text
+  PASS  evidence without file text is logged unchanged; no evidence logs null
+  PASS  every audit row that records an action's evidence passes it through the filter
+  PASS  the main process does not print action payloads (a payload can hold a file's text)
+  PASS  a blocked-site row names the browser and host, not the full URL
+  PASS  a chat request row records its length, not what was typed
+  PASS  a reminder row records the delay, not the reminder text
+  PASS  a flagged-URL row from the site check records the domain, not the URL
+  PASS  approval requests carry the request text only when staff must act on it (escalations)
+  PASS  the behavioural model still counts distinct domains from the minimized rows
+
+10 passed, 0 failed
+
+=== per-person file area ===
+runaFiles
+  PASS  nobody signed in means no folder at all
+  PASS  each person gets a separate folder; one cannot reach the other's files
+  PASS  folder names are readable, stable and do not collide for similar addresses
+
+3 passed, 0 failed
+
+=== login messages ===
+loginMessages
+  PASS  cancelling is silent; everything else gets a sentence
+  PASS  an unknown code still produces a usable message, with the detail
+  PASS  every sign-in error the desktop can return has a message
+  PASS  every sign-in error the cloud can return has a message
+  PASS  forced sign-outs explain themselves
+
+5 passed, 0 failed
+
+=== privacy notice ===
+privacyNotice
+  PASS  it has a version, and covers collection, exclusions, access, retention and rights
+  PASS  it names the Data Privacy Act and where to complain
+  PASS  what it says Runa does not record is true: no keystroke, screen or clipboard capture in the app
+  PASS  what it says is recorded is recorded: heartbeats, idle time, exam counts, blocked sites, USB
+  PASS  what it says about who sees what matches the cloud's rules
+  PASS  the data-export promise has a working feature behind it
+
+6 passed, 0 failed
+
+=== attendance status ===
+attendanceStatus
+  PASS  every shared schedule case gives the same answer as the cloud's rules
+  PASS  the early-open window in the fixture matches the code
+  PASS  lab time is fixed UTC+8, whatever the machine's timezone
+  PASS  a few seconds past the end still count as the same minute, like the cloud
+  PASS  on time before grace ends is present
+  PASS  early check-in inside the 15 min window is present
+  PASS  after grace is late
+  PASS  not checked in while class running is pending; after the end it is absent
+  PASS  leaving more than 15 min early is left_early; within 15 min of the end stays present
+  PASS  a checked-in student who is not on the roster is a walk_in
+  PASS  email matching ignores case and whitespace
+  PASS  sessions from outside the window are ignored
+  PASS  re-login keeps the first time_in and the last time_out
+  PASS  no meeting on a day the class does not meet returns nothing
+  PASS  an open session whose machine went quiet counts as ended at its last heartbeat
+  PASS  an open session that is still reporting is not treated as ended
+  PASS  effectiveTimeOut: closed wins, unknown heartbeat stays open, stale closes at last seen
+  PASS  a correction replaces the status but keeps what the check-ins said
+  PASS  a correction can also upgrade a late student to present, or downgrade a present one
+  PASS  a correction for someone not on the roster is ignored
+  PASS  the summary counts excused separately and uses final statuses
+  PASS  a cancelled day has no meeting, so nobody is marked absent
+  PASS  outside the term there is no meeting
+  PASS  a make-up meeting on a non-class day takes attendance on its own times
+  PASS  two meetings on one day are separate: a check-in counts only toward the one it falls in
+  PASS  relevantWindow: the one in session, else the last finished today, else the next
+  PASS  findActiveClass matches lab and time, including the early window and make-up meetings
+  PASS  a cancelled class is not found, so a student is recorded as a walk-in rather than against it
+
+28 passed, 0 failed
+
+=== roster import ===
+csv + rosterImport
+  PASS  parseCsv handles quotes, embedded commas, escaped quotes, CRLF
+  PASS  parseCsv keeps newlines inside quoted cells and skips blank lines
+  PASS  parseCsv strips BOM and handles a missing trailing newline
+  PASS  roster import reads standard headers
+  PASS  roster import accepts header aliases and an email-only file
+  PASS  roster import reports invalid and duplicate emails but keeps the rest
+  PASS  roster import is fatal without an email column
+  PASS  roster import is fatal for empty or all-invalid files
+
+8 passed, 0 failed
+
+=== policy mapping ===
+policyMapping
+  PASS  every behavior has a policy, a status, and at least one standard
+  PASS  FEATURE_BEHAVIOR covers exactly the model's FEATURE_NAMES in features.py
+  PASS  every mapped feature points at a known behavior
+  PASS  each archetype in simulate.py is claimed by a behavior
+  PASS  behaviorForFeatures picks the most important mapped feature and skips context features
+  PASS  behaviorForEvent tags the audit events the app emits
+  PASS  no entry claims institutional confirmation without a written policy
+  PASS  a recorded institutional adoption removes the proposed-baseline note
+  PASS  describePolicyBasis cites standards and flags unconfirmed policies
+
+9 passed, 0 failed
+
+=== migrations list ===
+migrations list
+  PASS  matches the migration files exactly, in order
+  PASS  every migration says what breaks without it
+  PASS  a migration with all probes passing is ok; one failing probe makes it missing
+  PASS  migrations with no probes, or only unverifiable ones, are 'unchecked', never 'ok'
+  PASS  missingMigrations lists only definite failures
+
+5 passed, 0 failed
+
+=== session features ===
+sessionFeatures
+  PASS  distinct_workstations counts machines that wrote rows for the account
+  PASS  a single machine reports 1
+  PASS  legacy rows with no workstationId still report 1, not 0
+  PASS  other users' rows do not count
+  PASS  returns null when the user has no rows
+
+5 passed, 0 failed
+
+=== lab status ===
+labStatus
+  PASS  a lab with no assigned stations has no tiles (nothing is invented)
+  PASS  only the selected lab's assigned stations appear, in label order
+  PASS  a powered-on PC with nobody signed in is idle; one that stopped reporting is offline
+  PASS  a signed-in student whose machine is reporting makes the PC active
+  PASS  a checked-in student with no recent heartbeat is idle, not active
+  PASS  a malicious model band raises an alert; suspicious and benign do not
+  PASS  a recent policy violation raises an alert without inventing a model band
+  PASS  two check-ins on one PC prefer the student whose machine is reporting
+  PASS  summary counts occupancy, alerts and students not on any assigned PC
+
+9 passed, 0 failed
+
+=== critical events ===
+criticalEvents
+  PASS  policy hits are critical, including browser enforcement
+  PASS  exam copy-paste attempts and failed logins are noise, not incidents
+  PASS  an unknown event is critical only when its writer rated it high
+  PASS  ordinary approvals and sign-ins are not critical
+
+4 passed, 0 failed
+
+=== USB timeline ===
+usbTimeline
+  PASS  a threat found on a student PC, sent to IT, then ejected there
+  PASS  waiting for approval: proposed, no outcome yet
+  PASS  a clean drive outside an exam is only logged
+  PASS  other labs, other PCs' actions and old events are ignored
+  PASS  the newest scan wins and a failed eject is reported as failed
+  PASS  an unknown host is shown by its hostname; lab matching is exact
+
+6 passed, 0 failed
+
+=== field data ===
+fieldData
+  PASS  splits one student's rows into sessions at each login
+  PASS  rows before any login form a partial session
+  PASS  ignores non-student actors, single-row sessions, and keeps students apart
+  PASS  duration is measured to the session's last row, not to the export time
+  PASS  joins the matching check-in for comlab, workstation and class
+  PASS  no idle reading means a blank, not zero
+  PASS  longest idle stretch comes from heartbeat idle seconds and is exported as an informational column
+  PASS  pseudonyms are stable within a salt, differ across salts, and hide the email
+  PASS  csv rows: header first, email blank by default, ground_truth blank, flagged rows carry policy
+  PASS  unscored sessions leave model columns blank; benign sessions carry no policy
+
+10 passed, 0 failed
+
+=== field export to evaluator ===
+field export -> evaluator
+  PASS  the exporter's CSV is accepted by the evaluator and the numbers come out right
+
+1 passed, 0 failed
+
+=== sql migrations (real Postgres) ===
+sql migrations
+  PASS  the bundle applies cleanly to an empty database
+  PASS  the bundle is idempotent (second run changes nothing and does not fail)
+  PASS  every RUNA table has row level security on
+  PASS  anon and authenticated roles have no table privileges
+  PASS  columns the Lambdas read and write exist
+  PASS  two machines cannot hold the same PC label in one lab, but can in different labs
+  PASS  registered-but-unassigned machines do not hold a label
+  PASS  a confirmed policy must cite a document; a proposed one need not
+  PASS  a class roster rejects duplicate students and cascades on class delete
+  PASS  class codes: unique per column, and re-running the bundle gives code-less classes codes
+  PASS  accounts: roles are restricted and emails must be lowercase
+  PASS  consent is recorded once per person per notice version
+  PASS  visitor codes: limited use count
+  PASS  attendance overrides need a real reason and are unique per student per meeting
+  PASS  class exceptions: a make-up meeting needs sensible times; a cancellation does not
+  PASS  stations default to no remote settings turned on
+  PASS  exam_mode requires an end time
+  PASS  audit_log accepts a row with every field the Lambda sends
+
+18 passed, 0 failed
+
+=== evidence report parser ===
+evidence report parser
+  PASS  a green run is read suite by suite with exact counts
+  PASS  failures are counted and every failed suite is reported as FAIL
+  PASS  Windows line endings parse the same
+  PASS  stdout and stderr are captured in the order they were written (unittest reports on stderr)
+  PASS  security cases are listed by name with their result, from JS suites and Lambda auth classes only
+  PASS  a unittest case whose result follows its own log output is still listed
+  PASS  a run that never reached the suites is not a pass
+
+7 passed, 0 failed
+
+=== live readiness assessment ===
+live readiness assessment
+  PASS  a function deployed as expected passes every check
+  PASS  a missing secret setting is a failure that names it
+  PASS  an unauthenticated-mode flag is a failure even when everything else is right
+  PASS  deployed code that differs from the repository is a failure; an impossible comparison is a warning
+  PASS  size and timing drift is a warning, a failed update is a failure, a missing function fails
+  PASS  the extra demo token is flagged
+
+6 passed, 0 failed
+
+=== sql bundle is current ===
+sql bundle OK (11 migrations)
+
+=== lambda handlers ===
+test_any_listed_key_gets_through_in_any_header_case (__main__.AiTaskAuthTests.test_any_listed_key_gets_through_in_any_header_case) ... [runa-ai-task] request_start request_id=unknown method=POST
+[runa-ai-task] missing_groq_api_key request_id=unknown
+[runa-ai-task] request_start request_id=unknown method=POST
+[runa-ai-task] missing_groq_api_key request_id=unknown
+ok
+test_callers_without_the_key_are_refused (__main__.AiTaskAuthTests.test_callers_without_the_key_are_refused) ... [runa-ai-task] request_start request_id=unknown method=POST
+[runa-ai-task] request_refused request_id=unknown reason=unauthorized
+[runa-ai-task] request_start request_id=unknown method=POST
+[runa-ai-task] request_refused request_id=unknown reason=unauthorized
+[runa-ai-task] request_start request_id=unknown method=POST
+[runa-ai-task] request_refused request_id=unknown reason=unauthorized
+[runa-ai-task] request_start request_id=unknown method=POST
+[runa-ai-task] request_refused request_id=unknown reason=unauthorized
+[runa-ai-task] request_start request_id=unknown method=POST
+[runa-ai-task] request_refused request_id=unknown reason=unauthorized
+ok
+test_the_older_demo_token_still_works_when_set (__main__.AiTaskAuthTests.test_the_older_demo_token_still_works_when_set) ... [runa-ai-task] request_start request_id=unknown method=POST
+[runa-ai-task] missing_groq_api_key request_id=unknown
+[runa-ai-task] request_start request_id=unknown method=POST
+[runa-ai-task] request_refused request_id=unknown reason=unauthorized
+ok
+test_the_sidecar_sends_the_key_and_reads_its_url_from_the_environment (__main__.AiTaskAuthTests.test_the_sidecar_sends_the_key_and_reads_its_url_from_the_environment) ... ok
+test_with_no_key_configured_it_refuses_everyone (__main__.AiTaskAuthTests.test_with_no_key_configured_it_refuses_everyone) ... [runa-ai-task] request_start request_id=unknown method=POST
+[runa-ai-task] request_refused request_id=unknown reason=server_not_configured
+ok
+test_a_machine_can_append_its_own_result_and_nothing_else_changes (__main__.ApprovalTests.test_a_machine_can_append_its_own_result_and_nothing_else_changes) ... ok
+test_a_machine_cannot_report_for_someone_else_or_twice (__main__.ApprovalTests.test_a_machine_cannot_report_for_someone_else_or_twice) ... ok
+test_a_professor_reads_only_their_own_requests (__main__.ApprovalTests.test_a_professor_reads_only_their_own_requests) ... ok
+test_a_student_reads_their_own_requests_and_actions_addressed_to_them_only (__main__.ApprovalTests.test_a_student_reads_their_own_requests_and_actions_addressed_to_them_only) ... ok
+test_admin_decisions_are_stored_as_sent (__main__.ApprovalTests.test_admin_decisions_are_stored_as_sent) ... ok
+test_admins_read_the_whole_queue (__main__.ApprovalTests.test_admins_read_the_whole_queue) ... ok
+test_an_oversized_result_message_is_trimmed (__main__.ApprovalTests.test_an_oversized_result_message_is_trimmed) ... ok
+test_professor_requests_keep_the_professor_role_and_start_pending (__main__.ApprovalTests.test_professor_requests_keep_the_professor_role_and_start_pending) ... ok
+test_results_are_only_accepted_for_approved_dispatched_requests (__main__.ApprovalTests.test_results_are_only_accepted_for_approved_dispatched_requests) ... ok
+test_student_cannot_file_requests_as_someone_else (__main__.ApprovalTests.test_student_cannot_file_requests_as_someone_else) ... ok
+test_student_cannot_forge_an_approved_request (__main__.ApprovalTests.test_student_cannot_forge_an_approved_request) ... ok
+test_student_cannot_modify_an_existing_request (__main__.ApprovalTests.test_student_cannot_modify_an_existing_request) ... ok
+test_the_machine_alone_can_neither_read_nor_write_the_queue (__main__.ApprovalTests.test_the_machine_alone_can_neither_read_nor_write_the_queue) ... ok
+test_a_correction_is_stored_attributed_and_audited (__main__.AuditFlowTests.test_a_correction_is_stored_attributed_and_audited) ... ok
+test_a_correction_needs_a_reason_a_valid_status_and_a_rostered_student (__main__.AuditFlowTests.test_a_correction_needs_a_reason_a_valid_status_and_a_rostered_student) ... ok
+test_an_admin_assigning_a_professor_gives_them_the_professor_role (__main__.AuditFlowTests.test_an_admin_assigning_a_professor_gives_them_the_professor_role) ... ok
+test_an_admin_sees_the_whole_lab_and_other_roles_are_refused (__main__.AuditFlowTests.test_an_admin_sees_the_whole_lab_and_other_roles_are_refused) ... ok
+test_audit_rows_can_only_claim_to_be_about_the_caller (__main__.AuditFlowTests.test_audit_rows_can_only_claim_to_be_about_the_caller) ... ok
+test_calendar_validation_and_duplicates (__main__.AuditFlowTests.test_calendar_validation_and_duplicates) ... ok
+test_cancelling_and_adding_make_up_meetings (__main__.AuditFlowTests.test_cancelling_and_adding_make_up_meetings) ... ok
+test_check_in_only_closes_the_same_pcs_open_session (__main__.AuditFlowTests.test_check_in_only_closes_the_same_pcs_open_session) ... ok
+test_class_list_carries_term_bounds_and_exceptions (__main__.AuditFlowTests.test_class_list_carries_term_bounds_and_exceptions) ... ok
+test_class_validation (__main__.AuditFlowTests.test_class_validation) ... ok
+test_clearing_and_listing_corrections (__main__.AuditFlowTests.test_clearing_and_listing_corrections) ... ok
+test_erasure_is_admin_only_and_not_of_oneself (__main__.AuditFlowTests.test_erasure_is_admin_only_and_not_of_oneself) ... ok
+test_erasure_pseudonymises_history_and_deletes_the_rest (__main__.AuditFlowTests.test_erasure_pseudonymises_history_and_deletes_the_rest) ... ok
+test_existing_staff_accounts_are_never_downgraded_or_rewritten (__main__.AuditFlowTests.test_existing_staff_accounts_are_never_downgraded_or_rewritten) ... ok
+test_only_the_owning_professor_or_an_admin_can_correct_attendance (__main__.AuditFlowTests.test_only_the_owning_professor_or_an_admin_can_correct_attendance) ... ok
+test_only_the_owning_professor_or_an_admin_edits_the_calendar (__main__.AuditFlowTests.test_only_the_owning_professor_or_an_admin_edits_the_calendar) ... ok
+test_people_export_only_their_own_data_and_admins_anyones (__main__.AuditFlowTests.test_people_export_only_their_own_data_and_admins_anyones) ... ok
+test_removing_an_exception_checks_ownership_through_its_class (__main__.AuditFlowTests.test_removing_an_exception_checks_ownership_through_its_class) ... ok
+test_retention_deletes_old_rows_in_batches_and_has_a_floor (__main__.AuditFlowTests.test_retention_deletes_old_rows_in_batches_and_has_a_floor) ... ok
+test_the_exam_report_counts_attempts_per_student (__main__.AuditFlowTests.test_the_exam_report_counts_attempts_per_student) ... ok
+test_a_forged_token_or_someone_elses_row_is_refused (__main__.AuditPagingAndLateInsertTests.test_a_forged_token_or_someone_elses_row_is_refused) ... ok
+test_a_row_dated_after_the_session_ended_is_refused (__main__.AuditPagingAndLateInsertTests.test_a_row_dated_after_the_session_ended_is_refused) ... ok
+test_a_row_from_before_the_session_started_is_refused (__main__.AuditPagingAndLateInsertTests.test_a_row_from_before_the_session_started_is_refused) ... ok
+test_a_row_written_while_the_session_was_valid_is_accepted_after_it_expired (__main__.AuditPagingAndLateInsertTests.test_a_row_written_while_the_session_was_valid_is_accepted_after_it_expired) ... ok
+test_bad_time_bounds_are_ignored_not_passed_through (__main__.AuditPagingAndLateInsertTests.test_bad_time_bounds_are_ignored_not_passed_through) ... ok
+test_list_takes_time_bounds_for_paging (__main__.AuditPagingAndLateInsertTests.test_list_takes_time_bounds_for_paging) ... ok
+test_only_the_machine_role_may_call_it (__main__.AuditPagingAndLateInsertTests.test_only_the_machine_role_may_call_it) ... ok
+test_risk_rows_can_be_limited_to_recent_time (__main__.AuditPagingAndLateInsertTests.test_risk_rows_can_be_limited_to_recent_time) ... ok
+test_very_old_or_future_rows_are_refused (__main__.AuditPagingAndLateInsertTests.test_very_old_or_future_rows_are_refused) ... ok
+test_a_check_out_time_in_the_future_is_not_trusted (__main__.AuditTests.test_a_check_out_time_in_the_future_is_not_trusted) ... ok
+test_a_replayed_check_in_is_not_inserted_twice (__main__.AuditTests.test_a_replayed_check_in_is_not_inserted_twice) ... ok
+test_a_replayed_check_out_closes_only_its_own_session_at_the_real_time (__main__.AuditTests.test_a_replayed_check_out_closes_only_its_own_session_at_the_real_time) ... ok
+test_admin_audit_for_users_is_not_roster_limited (__main__.AuditTests.test_admin_audit_for_users_is_not_roster_limited) ... ok
+test_admin_list_is_unfiltered_and_professor_cannot_list (__main__.AuditTests.test_admin_list_is_unfiltered_and_professor_cannot_list) ... ok
+test_list_can_leave_out_heartbeats_and_only_accepts_plain_event_names (__main__.AuditTests.test_list_can_leave_out_heartbeats_and_only_accepts_plain_event_names) ... ok
+test_professor_attendance_requires_an_owned_class (__main__.AuditTests.test_professor_attendance_requires_an_owned_class) ... ok
+test_professor_audit_is_limited_to_their_roster (__main__.AuditTests.test_professor_audit_is_limited_to_their_roster) ... ok
+test_professor_cannot_touch_another_professors_roster (__main__.AuditTests.test_professor_cannot_touch_another_professors_roster) ... ok
+test_professor_class_upsert_is_forced_to_their_own_email (__main__.AuditTests.test_professor_class_upsert_is_forced_to_their_own_email) ... ok
+test_stale_sessions_close_at_their_last_seen_time (__main__.AuditTests.test_stale_sessions_close_at_their_last_seen_time) ... ok
+test_stale_threshold_is_clamped (__main__.AuditTests.test_stale_threshold_is_clamped) ... ok
+test_student_attendance_only_for_themselves (__main__.AuditTests.test_student_attendance_only_for_themselves) ... ok
+test_student_cannot_forge_staff_audit_rows (__main__.AuditTests.test_student_cannot_forge_staff_audit_rows) ... ok
+test_student_cannot_manage_classes_or_rosters (__main__.AuditTests.test_student_cannot_manage_classes_or_rosters) ... ok
+test_student_list_is_forced_to_their_own_rows (__main__.AuditTests.test_student_list_is_forced_to_their_own_rows) ... ok
+test_student_without_identity_cannot_list (__main__.AuditTests.test_student_without_identity_cannot_list) ... ok
+test_the_machine_can_check_a_student_out_after_their_token_died (__main__.AuditTests.test_the_machine_can_check_a_student_out_after_their_token_died) ... ok
+test_a_role_named_in_a_header_is_ignored (__main__.AuthBlockTests.test_a_role_named_in_a_header_is_ignored)
+Having only the shared key must not let a caller claim a role. ... ok
+test_a_token_without_a_configured_secret_fails_closed (__main__.AuthBlockTests.test_a_token_without_a_configured_secret_fails_closed) ... ok
+test_auth_block_is_identical_in_every_handler (__main__.AuthBlockTests.test_auth_block_is_identical_in_every_handler) ... ok
+test_bad_tokens_are_rejected_and_expiry_is_distinguishable (__main__.AuthBlockTests.test_bad_tokens_are_rejected_and_expiry_is_distinguishable) ... ok
+test_explicit_opt_out_allows_unauthenticated_local_use (__main__.AuthBlockTests.test_explicit_opt_out_allows_unauthenticated_local_use) ... ok
+test_tokens_issued_by_one_handler_verify_in_another (__main__.AuthBlockTests.test_tokens_issued_by_one_handler_verify_in_another) ... ok
+test_unconfigured_server_fails_closed (__main__.AuthBlockTests.test_unconfigured_server_fails_closed) ... ok
+test_unknown_op_is_rejected_after_authentication (__main__.AuthBlockTests.test_unknown_op_is_rejected_after_authentication) ... ok
+test_user_identity_from_the_token_is_case_normalized (__main__.AuthBlockTests.test_user_identity_from_the_token_is_case_normalized) ... ok
+test_wrong_or_missing_key_is_unauthorized (__main__.AuthBlockTests.test_wrong_or_missing_key_is_unauthorized) ... ok
+test_a_cancelled_meeting_is_not_in_session (__main__.ClassCodeSignInTests.test_a_cancelled_meeting_is_not_in_session) ... ok
+test_a_code_matching_two_classes_is_refused_not_guessed (__main__.ClassCodeSignInTests.test_a_code_matching_two_classes_is_refused_not_guessed) ... ok
+test_a_disabled_account_cannot_sign_in (__main__.ClassCodeSignInTests.test_a_disabled_account_cannot_sign_in) ... ok
+test_a_listed_administrator_with_the_passphrase_signs_in (__main__.ClassCodeSignInTests.test_a_listed_administrator_with_the_passphrase_signs_in) ... ok
+test_a_rostered_student_signs_in_by_email_and_the_session_ends_with_the_class (__main__.ClassCodeSignInTests.test_a_rostered_student_signs_in_by_email_and_the_session_ends_with_the_class) ... ok
+test_a_signed_in_person_cannot_use_the_sign_in_operations (__main__.ClassCodeSignInTests.test_a_signed_in_person_cannot_use_the_sign_in_operations) ... ok
+test_a_student_email_with_a_lab_code_gives_an_open_lab_student_session (__main__.ClassCodeSignInTests.test_a_student_email_with_a_lab_code_gives_an_open_lab_student_session) ... ok
+test_a_student_number_works_too (__main__.ClassCodeSignInTests.test_a_student_number_works_too) ... ok
+test_a_walk_in_needs_a_school_address_and_an_unknown_number_is_refused (__main__.ClassCodeSignInTests.test_a_walk_in_needs_a_school_address_and_an_unknown_number_is_refused) ... ok
+test_a_wrong_passphrase_and_a_non_admin_look_the_same_and_are_counted (__main__.ClassCodeSignInTests.test_a_wrong_passphrase_and_a_non_admin_look_the_same_and_are_counted) ... ok
+test_administrator_guessing_is_throttled_by_address (__main__.ClassCodeSignInTests.test_administrator_guessing_is_throttled_by_address) ... ok
+test_administrator_sign_in_is_off_until_a_passphrase_is_configured (__main__.ClassCodeSignInTests.test_administrator_sign_in_is_off_until_a_passphrase_is_configured) ... ok
+test_an_active_admin_account_may_sign_in_too (__main__.ClassCodeSignInTests.test_an_active_admin_account_may_sign_in_too) ... ok
+test_an_identity_is_required (__main__.ClassCodeSignInTests.test_an_identity_is_required) ... ok
+test_an_outside_address_or_a_disabled_account_does_not_spend_a_use (__main__.ClassCodeSignInTests.test_an_outside_address_or_a_disabled_account_does_not_spend_a_use) ... ok
+test_below_the_limit_attempts_still_work (__main__.ClassCodeSignInTests.test_below_the_limit_attempts_still_work) ... ok
+test_changing_a_role_or_the_switch_keeps_the_stored_name (__main__.ClassCodeSignInTests.test_changing_a_role_or_the_switch_keeps_the_stored_name) ... ok
+test_config_gives_the_desktop_the_google_client_when_it_is_set_up (__main__.ClassCodeSignInTests.test_config_gives_the_desktop_the_google_client_when_it_is_set_up) ... ok
+test_config_offers_only_what_is_set_up_and_hides_google_values_when_off (__main__.ClassCodeSignInTests.test_config_offers_only_what_is_set_up_and_hides_google_values_when_off) ... ok
+test_someone_not_on_the_roster_is_a_walk_in_with_a_school_address (__main__.ClassCodeSignInTests.test_someone_not_on_the_roster_is_a_walk_in_with_a_school_address) ... ok
+test_the_code_is_refused_on_a_pc_in_another_lab (__main__.ClassCodeSignInTests.test_the_code_is_refused_on_a_pc_in_another_lab) ... ok
+test_the_code_is_refused_outside_the_class (__main__.ClassCodeSignInTests.test_the_code_is_refused_outside_the_class) ... ok
+test_the_faculty_code_signs_in_the_class_professor_only (__main__.ClassCodeSignInTests.test_the_faculty_code_signs_in_the_class_professor_only) ... ok
+test_the_faculty_code_works_outside_class_hours (__main__.ClassCodeSignInTests.test_the_faculty_code_works_outside_class_hours) ... ok
+test_the_session_never_outlives_the_normal_student_limit (__main__.ClassCodeSignInTests.test_the_session_never_outlives_the_normal_student_limit) ... ok
+test_the_student_code_never_gives_a_professor_session (__main__.ClassCodeSignInTests.test_the_student_code_never_gives_a_professor_session) ... ok
+test_too_many_recent_failures_stop_further_attempts_before_any_lookup (__main__.ClassCodeSignInTests.test_too_many_recent_failures_stop_further_attempts_before_any_lookup) ... ok
+test_unknown_or_malformed_codes_are_refused_and_counted (__main__.ClassCodeSignInTests.test_unknown_or_malformed_codes_are_refused_and_counted) ... ok
+test_visitor_code_guessing_is_throttled_too (__main__.ClassCodeSignInTests.test_visitor_code_guessing_is_throttled_too) ... ok
+test_without_an_email_the_lab_code_still_gives_a_visitor_session (__main__.ClassCodeSignInTests.test_without_an_email_the_lab_code_still_gives_a_visitor_session) ... ok
+test_without_the_token_secret_nobody_can_sign_in (__main__.ClassCodeSignInTests.test_without_the_token_secret_nobody_can_sign_in) ... ok
+test_a_new_class_gets_two_different_codes_in_the_allowed_alphabet (__main__.ClassCodeStorageTests.test_a_new_class_gets_two_different_codes_in_the_allowed_alphabet) ... ok
+test_a_professor_can_rotate_only_their_own_class (__main__.ClassCodeStorageTests.test_a_professor_can_rotate_only_their_own_class) ... ok
+test_editing_a_class_does_not_change_its_codes (__main__.ClassCodeStorageTests.test_editing_a_class_does_not_change_its_codes) ... ok
+test_only_an_admin_and_the_classs_own_professor_can_read_the_codes (__main__.ClassCodeStorageTests.test_only_an_admin_and_the_classs_own_professor_can_read_the_codes) ... ok
+test_rotating_replaces_one_code_and_is_audited (__main__.ClassCodeStorageTests.test_rotating_replaces_one_code_and_is_audited) ... ok
+test_students_cannot_rotate_codes (__main__.ClassCodeStorageTests.test_students_cannot_rotate_codes) ... ok
+test_any_listed_key_is_accepted_and_others_are_not (__main__.MultiKeyTests.test_any_listed_key_is_accepted_and_others_are_not) ... ok
+test_blank_entries_do_not_open_the_door (__main__.MultiKeyTests.test_blank_entries_do_not_open_the_door) ... ok
+test_admin_exam_control_is_not_schedule_limited (__main__.PolicyTests.test_admin_exam_control_is_not_schedule_limited) ... ok
+test_behavior_ids_match_the_app (__main__.PolicyTests.test_behavior_ids_match_the_app) ... ok
+test_blocklist_delete_normalizes_the_domain (__main__.PolicyTests.test_blocklist_delete_normalizes_the_domain) ... ok
+test_everyone_can_read_policy_and_register_a_station (__main__.PolicyTests.test_everyone_can_read_policy_and_register_a_station) ... ok
+test_latest_migration_matches_the_migration_files (__main__.PolicyTests.test_latest_migration_matches_the_migration_files) ... ok
+test_only_admins_can_run_the_schema_check (__main__.PolicyTests.test_only_admins_can_run_the_schema_check) ... ok
+test_only_admins_manage_stations_blocklist_and_adoption (__main__.PolicyTests.test_only_admins_manage_stations_blocklist_and_adoption) ... ok
+test_policy_adoption_rules (__main__.PolicyTests.test_policy_adoption_rules) ... ok
+test_professor_can_end_their_own_exam_after_class_but_not_someone_elses (__main__.PolicyTests.test_professor_can_end_their_own_exam_after_class_but_not_someone_elses) ... ok
+test_professor_can_start_exam_only_while_teaching_in_that_lab (__main__.PolicyTests.test_professor_can_start_exam_only_while_teaching_in_that_lab) ... ok
+test_schedule_matches_the_shared_contract_cases (__main__.PolicyTests.test_schedule_matches_the_shared_contract_cases)
+The same cases the TypeScript implementation is tested against (src/app/attendance/schedule_cases.json). ... ok
+test_schema_checks_name_real_tables_and_columns (__main__.PolicyTests.test_schema_checks_name_real_tables_and_columns)
+Every table/column the setup check probes must exist once all migrations are applied. ... ok
+test_schema_status_reports_missing_tables_and_columns (__main__.PolicyTests.test_schema_status_reports_missing_tables_and_columns) ... ok
+test_station_assignee_comes_from_the_authenticated_user (__main__.PolicyTests.test_station_assignee_comes_from_the_authenticated_user) ... ok
+test_station_get_marks_the_machine_as_seen (__main__.PolicyTests.test_station_get_marks_the_machine_as_seen) ... ok
+test_station_set_validates_and_reports_label_conflicts (__main__.PolicyTests.test_station_set_validates_and_reports_label_conflicts) ... ok
+test_student_cannot_set_exam_mode (__main__.PolicyTests.test_student_cannot_set_exam_mode) ... ok
+test_a_professors_email_reaches_the_database_exactly_once_encoded (__main__.QueryEncodingTests.test_a_professors_email_reaches_the_database_exactly_once_encoded) ... ok
+test_no_audit_request_is_double_encoded (__main__.QueryEncodingTests.test_no_audit_request_is_double_encoded) ... ok
+test_no_policy_request_is_double_encoded (__main__.QueryEncodingTests.test_no_policy_request_is_double_encoded) ... ok
+test_a_bootstrap_admin_cannot_be_demoted_by_a_stale_account_row (__main__.SignInTests.test_a_bootstrap_admin_cannot_be_demoted_by_a_stale_account_row) ... ok
+test_a_changed_machine_guid_under_the_same_hostname_is_flagged (__main__.SignInTests.test_a_changed_machine_guid_under_the_same_hostname_is_flagged) ... ok
+test_a_code_is_refused_in_the_wrong_lab_after_expiry_or_when_used_up (__main__.SignInTests.test_a_code_is_refused_in_the_wrong_lab_after_expiry_or_when_used_up) ... ok
+test_a_code_must_be_six_hex_digits (__main__.SignInTests.test_a_code_must_be_six_hex_digits) ... ok
+test_a_disabled_account_cannot_sign_in (__main__.SignInTests.test_a_disabled_account_cannot_sign_in) ... ok
+test_a_missing_nonce_is_refused (__main__.SignInTests.test_a_missing_nonce_is_refused) ... ok
+test_a_valid_code_gives_a_short_visitor_session (__main__.SignInTests.test_a_valid_code_gives_a_short_visitor_session) ... ok
+test_admins_issue_codes_and_professors_only_where_they_teach (__main__.SignInTests.test_admins_issue_codes_and_professors_only_where_they_teach) ... ok
+test_an_account_row_decides_the_role (__main__.SignInTests.test_an_account_row_decides_the_role) ... ok
+test_an_ordinary_pcu_account_becomes_a_student (__main__.SignInTests.test_an_ordinary_pcu_account_becomes_a_student) ... ok
+test_bootstrap_admins_are_always_admins_even_with_no_account_row (__main__.SignInTests.test_bootstrap_admins_are_always_admins_even_with_no_account_row) ... ok
+test_bootstrap_admins_cannot_be_edited_through_the_table (__main__.SignInTests.test_bootstrap_admins_cannot_be_edited_through_the_table) ... ok
+test_consent_is_per_person_and_version (__main__.SignInTests.test_consent_is_per_person_and_version) ... ok
+test_google_claims_are_all_checked (__main__.SignInTests.test_google_claims_are_all_checked) ... ok
+test_google_rejecting_the_token_means_no_session (__main__.SignInTests.test_google_rejecting_the_token_means_no_session) ... ok
+test_only_admins_change_a_stations_remote_settings (__main__.SignInTests.test_only_admins_change_a_stations_remote_settings) ... ok
+test_only_admins_manage_accounts_and_the_domain_is_enforced (__main__.SignInTests.test_only_admins_manage_accounts_and_the_domain_is_enforced) ... ok
+test_only_the_machine_role_can_sign_in (__main__.SignInTests.test_only_the_machine_role_can_sign_in)
+A signed-in user cannot mint themselves a different identity. ... ok
+test_professors_see_and_revoke_only_their_own_codes (__main__.SignInTests.test_professors_see_and_revoke_only_their_own_codes) ... ok
+test_sign_in_needs_google_configured (__main__.SignInTests.test_sign_in_needs_google_configured) ... ok
+test_the_account_list_includes_bootstrap_admins_not_yet_in_the_table (__main__.SignInTests.test_the_account_list_includes_bootstrap_admins_not_yet_in_the_table) ... ok
+test_the_issued_token_is_accepted_by_the_other_handlers (__main__.SignInTests.test_the_issued_token_is_accepted_by_the_other_handlers) ... ok
+test_two_redemptions_of_the_last_use_cannot_both_succeed (__main__.SignInTests.test_two_redemptions_of_the_last_use_cannot_both_succeed) ... ok
+test_unknown_codes_are_refused (__main__.SignInTests.test_unknown_codes_are_refused) ... ok
+test_a_fresh_connection_failing_is_not_retried (__main__.TransportAndOpsTests.test_a_fresh_connection_failing_is_not_retried) ... ok
+test_a_kept_alive_connection_the_server_closed_is_retried_once_on_a_fresh_one (__main__.TransportAndOpsTests.test_a_kept_alive_connection_the_server_closed_is_retried_once_on_a_fresh_one) ... ok
+test_a_url_request_cannot_pose_as_the_keepalive (__main__.TransportAndOpsTests.test_a_url_request_cannot_pose_as_the_keepalive) ... ok
+test_an_admin_can_forget_a_machine_and_no_one_else_can (__main__.TransportAndOpsTests.test_an_admin_can_forget_a_machine_and_no_one_else_can) ... ok
+test_an_ai_provider_rate_limit_is_reported_as_busy (__main__.TransportAndOpsTests.test_an_ai_provider_rate_limit_is_reported_as_busy) ... [runa-ai-task] request_start request_id=unknown method=POST
+[runa-ai-task] request_validated request_id=unknown role=student prompt_len=2 history_turns=0
+[runa-ai-task] request_busy request_id=unknown
+ok
+test_database_errors_keep_their_format (__main__.TransportAndOpsTests.test_database_errors_keep_their_format) ... ok
+test_one_connection_is_reused_across_calls (__main__.TransportAndOpsTests.test_one_connection_is_reused_across_calls) ... ok
+test_sessions_carry_a_relative_expiry (__main__.TransportAndOpsTests.test_sessions_carry_a_relative_expiry) ... ok
+test_the_http_transport_is_identical_in_every_data_handler (__main__.TransportAndOpsTests.test_the_http_transport_is_identical_in_every_data_handler) ... ok
+test_the_scheduled_keepalive_runs_one_read_without_credentials (__main__.TransportAndOpsTests.test_the_scheduled_keepalive_runs_one_read_without_credentials) ... ok
+
+----------------------------------------------------------------------
+Ran 168 tests in 1.481s
+
+OK
+
+=== sidecar local token ===
+test_a_wrong_token_is_rejected (__main__.LocalTokenTests.test_a_wrong_token_is_rejected) ... ok
+test_every_route_rejects_a_caller_with_no_token (__main__.LocalTokenTests.test_every_route_rejects_a_caller_with_no_token) ... ok
+test_standalone_development_runs_open_when_no_token_is_configured (__main__.LocalTokenTests.test_standalone_development_runs_open_when_no_token_is_configured) ... [service] USB backend unavailable � using stub USB list
+ok
+test_the_right_token_gets_through (__main__.LocalTokenTests.test_the_right_token_gets_through) ... [service] USB backend unavailable � using stub USB list
+ok
+test_the_token_is_not_accepted_as_a_query_parameter_or_cookie (__main__.LocalTokenTests.test_the_token_is_not_accepted_as_a_query_parameter_or_cookie) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 5.142s
+
+OK
+
+=== browser history probe ===
+....chrome history sqlite error (file is not a database)
+..chrome history sqlite error (file is not a database)
+.
+----------------------------------------------------------------------
+Ran 7 tests in 0.190s
+
+OK
+
+=== field evaluation ===
+test_bad_labels_are_reported_with_their_line (__main__.EvaluateTests.test_bad_labels_are_reported_with_their_line) ... ok
+test_confusion_matrix_and_rates (__main__.EvaluateTests.test_confusion_matrix_and_rates) ... ok
+test_no_positives_means_no_recall_rather_than_a_fake_zero (__main__.EvaluateTests.test_no_positives_means_no_recall_rather_than_a_fake_zero) ... ok
+test_other_thresholds_are_reported (__main__.EvaluateTests.test_other_thresholds_are_reported) ... ok
+test_per_behavior_detection (__main__.EvaluateTests.test_per_behavior_detection) ... ok
+test_small_samples_carry_a_warning (__main__.EvaluateTests.test_small_samples_carry_a_warning) ... ok
+test_threshold_is_inclusive (__main__.EvaluateTests.test_threshold_is_inclusive) ... ok
+test_unlabelled_and_unscored_are_excluded_and_counted (__main__.EvaluateTests.test_unlabelled_and_unscored_are_excluded_and_counted) ... ok
+test_reads_a_bom_prefixed_export (__main__.FileTests.test_reads_a_bom_prefixed_export) ... ok
+test_rejects_a_file_that_is_not_a_field_export (__main__.FileTests.test_rejects_a_file_that_is_not_a_field_export) ... ok
+test_report_names_the_counts_and_the_caveats (__main__.FileTests.test_report_names_the_counts_and_the_caveats) ... ok
+test_labels (__main__.ParseTruthTests.test_labels) ... ok
+test_unknown_label_is_an_error_not_a_guess (__main__.ParseTruthTests.test_unknown_label_is_an_error_not_a_guess) ... ok
+test_edges_stay_inside_zero_and_one (__main__.WilsonTests.test_edges_stay_inside_zero_and_one) ... ok
+test_known_interval (__main__.WilsonTests.test_known_interval) ... ok
+test_no_observations (__main__.WilsonTests.test_no_observations) ... ok
+
+----------------------------------------------------------------------
+Ran 16 tests in 0.010s
+
+OK
+
+============================================================
+All 37 suites passed in 14.0s.
