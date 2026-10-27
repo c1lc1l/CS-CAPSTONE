@@ -6,7 +6,7 @@
  */
 
 import assert from "node:assert/strict";
-import { parseTestLog, runMerged, securityCases } from "./evidence_report.mjs";
+import { functionalAreas, parseTestLog, runMerged, securityCases } from "./evidence_report.mjs";
 
 let passed = 0;
 let failed = 0;
@@ -132,6 +132,23 @@ test_c (__main__.LocalTokenTests.test_c) ... ok
 Ran 3 tests in 0.1s
 `;
   assert.deepEqual(parseTestLog(log).suites[0].cases.map((c) => [c.name, c.result]), [["test_a", "PASS"], ["test_b", "PASS"], ["test_c", "PASS"]]);
+});
+
+test("suites are grouped by functional area with summed counts; an unlisted suite shows as Other", () => {
+  const log = `
+=== exam mode ===
+12 passed, 2 failed
+
+=== clipboard history ===
+6 passed, 0 failed
+
+=== a brand new suite ===
+3 passed, 0 failed
+`;
+  assert.deepEqual(functionalAreas(parseTestLog(log)), [
+    { area: "Exam mode", suites: ["exam mode", "clipboard history"], tests: 20, failed: 2, status: "FAIL" },
+    { area: "Other", suites: ["a brand new suite"], tests: 3, failed: 0, status: "PASS" },
+  ]);
 });
 
 test("a run that never reached the suites is not a pass", () => {

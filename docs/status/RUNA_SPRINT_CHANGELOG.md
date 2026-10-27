@@ -20,7 +20,8 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 | CL-012 | 2026-10-27 | Test evidence for `54ac377` (with the 169-case security table) | `c7e2713` | 37 suites passed (290 JS, 196 Python); 169 of 169 security cases passed |
 | CL-013 | 2026-10-28 | T-18 Issue A: approvals require a cloud-confirmed decision (desktop) | `49ccf5c` | 38 suites passed (309 JS, 196 Python); renderer type check clean |
 | CL-014 | 2026-10-28 | T-18 Issue A: one decision per request in the approvals Lambda (**code only, not deployed**) | `4774b8b` | 38 suites passed (309 JS, 202 Python) |
-| CL-015 | 2026-10-28 | T-21 Issue B: approval requests in privacy export, erase and retention (**code only, not deployed**) | see entry | 38 suites passed (309 JS, 206 Python) |
+| CL-015 | 2026-10-28 | T-21 Issue B: approval requests in privacy export, erase and retention (**code only, not deployed**) | `5cd1f6a` | 38 suites passed (309 JS, 206 Python) |
+| CL-016 | 2026-10-28 | ClamAV minimum safe implementation and acceptance tests (plan only); functional-area evidence table; release-blocker register; limitations | see entry | 38 suites passed (310 JS, 206 Python) |
 
 ---
 
@@ -289,4 +290,17 @@ Test counts are taken from the `npm test` output of the commit named in the entr
   - Lambda suite: **178 passed**. `npm test`: **38 of 38 suites passed** in 13.1 s; 309 JavaScript and 206 Python tests, 0 failures.
 - **Limits:** a scan reads at most 20,000 approval rows per erase or sweep (retention keeps the table far smaller). A person named without their address (for example a first name in a comment) is not found. File paths in USB threat details are kept for their security value. Per-PC copies (the local hash-chained audit log, the cached queue) are not erased by a cloud operation; the cached queue is replaced at the next cloud read. No live data was read or changed.
 - **Deployment: NOT done.** Needs explicit authorization: redeploy `runa_audit_handler` the same way as in CL-014.
-- **Commit:** pending (recorded in CL-016)
+- **Commit:** `5cd1f6a`
+
+---
+
+## CL-016: ClamAV minimum safe implementation (plan), functional evidence table, release-blocker register
+
+- **Date:** 2026-10-28
+- **ClamAV (D-1 still open, nothing implemented):** review of `docs/status/RUNA_CLAMAV_PLAN.md` found two safety gaps in the first draft: the USB check shares a pass with blocked-site enforcement, so a slow ClamAV scan would delay it; and files ClamAV skips at its size limits could let a drive look clean. Sections 5 and 6 now define the minimum safe implementation (scanner discovery, signature age, limits with limit breaches reported, a strict "clean only on exit 0 with no findings" rule, an independent USB cycle, the health readout) and two tiers of acceptance tests: A-1 to A-8 automated with a fake scanner, M-1 to M-5 on a lab PC with ClamAV. Only M-1 to M-4 can show ClamAV works.
+- **Evidence tooling:** the test report now has a "Functional areas" table (each suite mapped to a module; an unmapped suite shows as "Other"). One new parser test (8 in total).
+- **Limitations register:** L-10 fixed in desktop code (server half awaits redeploy); L-14 fixed in code (awaits redeploy); new L-18 (offline proposals stay on the PC and are lost) and L-19 (a cloud erase does not reach per-PC copies).
+- **Sprint plan:** D-6 recorded as decided (approvals require the cloud); T-18 and T-21 statuses; a release-blocker register that separates code fixes, production-deployment blockers and external decisions; and the Oct 31 release-candidate checklist.
+- **Files:** `docs/status/RUNA_CLAMAV_PLAN.md`, `scripts/evidence_report.mjs`, `scripts/evidence_report.test.mjs`, `docs/evidence/limitations.md`, `docs/status/RUNA_DEADLINE_SPRINT.md`.
+- **Tests:** `npm test`: **38 of 38 suites passed** in 13.3 s; 310 JavaScript and 206 Python tests, 0 failures.
+- **Commit:** pending (recorded in CL-017)

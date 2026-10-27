@@ -147,6 +147,40 @@ export const SECURITY_LAMBDA_CLASSES = [
   "AuthBlockTests", "ApprovalTests", "SignInTests", "ClassCodeSignInTests", "MultiKeyTests", "AiTaskAuthTests",
 ];
 
+/** Functional area of each suite, for the Chapter 4 functional-testing table. Unlisted suites show as "Other". */
+export const FUNCTIONAL_AREAS = {
+  "Attendance and classes": ["attendance status", "roster import", "lab status"],
+  "Sign-in and sessions": ["google sign-in", "session policy", "cloud auth contract", "login messages", "packaged config", "secrets on the PC"],
+  "Exam mode": ["exam mode", "clipboard history"],
+  "Stations and dispatch": ["station designation", "dispatch targets"],
+  "Approvals (human in the loop)": ["approval authorization", "approval decisions (offline, duplicates)"],
+  "Audit trail": ["audit hash chain", "audit attribution", "audit data minimization", "offline audit uploads", "audit paging", "integrity guards", "critical events", "USB timeline"],
+  "Assistant file area": ["per-person file area"],
+  "Privacy notice": ["privacy notice"],
+  "Behavioural features and field evaluation": ["session features", "policy mapping", "field data", "field export to evaluator", "field evaluation"],
+  "Cloud back end (Lambdas and database)": ["lambda handlers", "sql migrations (real Postgres)", "sql bundle is current", "migrations list"],
+  "Sidecar and enforcement": ["sidecar local token", "browser history probe"],
+  "Evidence and operations tooling": ["evidence report parser", "live readiness assessment"],
+};
+
+/** Suites grouped by functional area, in FUNCTIONAL_AREAS order. Exported for its test. */
+export function functionalAreas(parsed) {
+  const areaOf = (name) => Object.keys(FUNCTIONAL_AREAS).find((a) => FUNCTIONAL_AREAS[a].includes(name)) ?? "Other";
+  const order = [...Object.keys(FUNCTIONAL_AREAS), "Other"];
+  return order
+    .map((area) => {
+      const suites = parsed.suites.filter((s) => areaOf(s.name) === area);
+      return {
+        area,
+        suites: suites.map((s) => s.name),
+        tests: suites.reduce((n, s) => n + (s.total ?? 0), 0),
+        failed: suites.reduce((n, s) => n + (s.failed ?? 0), 0),
+        status: suites.some((s) => s.status === "FAIL") ? "FAIL" : "PASS",
+      };
+    })
+    .filter((a) => a.suites.length > 0);
+}
+
 /** The security test cases of a parsed run, in run order. Exported for its test. */
 export function securityCases(parsed) {
   return parsed.suites.flatMap((s) =>
@@ -180,6 +214,14 @@ function testsReport() {
     `| JavaScript suites (${parsed.suites.filter((s) => s.kind === "JavaScript").length}) | ${sum("JavaScript", "total")} | ${sum("JavaScript", "failed")} |`,
     `| Python unittest suites (${parsed.suites.filter((s) => s.kind === "Python unittest").length}) | ${sum("Python unittest", "total")} | ${sum("Python unittest", "failed")} |`,
     `| Other checks (${parsed.suites.filter((s) => s.kind === "check").length}) | n/a | ${parsed.suites.filter((s) => s.kind === "check" && s.status === "FAIL").length} |`,
+    "",
+    "## Functional areas",
+    "",
+    "| Area | Suites | Tests | Failed | Status |",
+    "|---|---|---|---|---|",
+    ...functionalAreas(parsed).map((a) => `| ${a.area} | ${a.suites.join(", ")} | ${a.tests || "n/a"} | ${a.failed} | ${a.status} |`),
+    "",
+    "## All suites",
     "",
     "| # | Suite | Kind | Tests | Failed | Status |",
     "|---|---|---|---|---|---|",
