@@ -9,7 +9,8 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 | CL-001 | 2026-10-27 | Audit reports and deadline sprint plan | `60d5733` | none (documentation) |
 | CL-002 | 2026-10-27 | T-01 local approval authorization defect | `045b162` | 33 suites passed (250 JS, 196 Python) |
 | CL-003 | 2026-10-27 | T-13 local audit attribution guard | `32c94f9` | 34 suites passed (267 JS, 196 Python) |
-| CL-004 | 2026-10-27 | T-02 audit data minimization | see entry | 35 suites passed (277 JS, 196 Python); renderer type check clean |
+| CL-004 | 2026-10-27 | T-02 audit data minimization | `7a912be` | 35 suites passed (277 JS, 196 Python); renderer type check clean |
+| CL-005 | 2026-10-27 | T-07 reproducible evidence reports (tooling) | see entry | 36 suites passed (281 JS, 196 Python) |
 
 ---
 
@@ -102,4 +103,24 @@ Test counts are taken from the `npm test` output of the commit named in the entr
   - **New finding:** `approval_requests` rows (requester email, escalation text) are not covered by the privacy erase or the retention sweep in `aws/lambda/runa_audit_handler.py` (`_op_privacy_erase`, `_op_retention_sweep`). Fixing it needs a Lambda redeploy, so it is listed as sprint task T-21 and is not done here.
   - Rows already in the cloud from before this change keep their old content. The handoff says the database was cleared on 2026-10-15; anything written since then is development testing. Clearing it before field testing is the team's call.
 - **Chapter 4 evidence:** privacy-safeguard table (the before/after table above) with the suite output; supports the RA 10173 data-minimization statement once the manuscript wording matches (M-07).
-- **Commit:** pending (recorded in CL-005)
+- **Commit:** `7a912be`
+
+---
+
+## CL-005: reproducible evidence reports, tooling (T-07, P0)
+
+- **Date:** 2026-10-27
+- **What:** one script produces the Chapter 4 evidence files, so no figure is typed by hand and every file names its commit, branch, date and environment, plus any uncommitted changes to tracked files.
+  - `node scripts/evidence_report.mjs tests`: runs `npm test`, parses each suite's counts, writes `docs/evidence/automated/<date>_<commit>_tests.md` and the raw `.log`. A failed suite, or a compile step that never reached the suites, is reported as FAIL and the script exits non-zero.
+  - `node scripts/evidence_report.mjs build`: SHA-256, size and time of the packaged exe and sidecar, checked against `release/SHA256SUMS.txt`.
+  - `node scripts/evidence_report.mjs ml`: model tables read from the committed `ml/*/reports/*.json`, written to `docs/evidence/ml-offline/` (URL model, public dataset) and `docs/evidence/ml-simulated/` (behavioural model, synthetic reference dataset).
+- **Files:**
+  - `scripts/evidence_report.mjs` (new)
+  - `scripts/evidence_report.test.mjs` (new): 4 tests for the log parser (exact counts, failures never reported as passes, Windows line endings, a run that never reached the suites)
+  - `scripts/run_tests.mjs`: lists the new suite
+  - `docs/evidence/README.md` (new): folder per evidence class and the rules for keeping simulated, offline and field results apart
+  - `docs/evidence/field/README.md` (new): states that no field data exists and what each authorized test day must add
+  - `docs/evidence/limitations.md` (new): 17 observed limitations, each with how it was observed and its status
+- **Tests:** `npm test`: **36 of 36 suites passed** in 28.5 s (run while the T-04 model comparison used the CPU); 281 JavaScript tests and 196 Python tests, 0 failures. New "evidence report parser" suite: 4 passed. `node scripts/evidence_report.mjs bogus` prints usage and exits 2.
+- **Chapter 4 evidence:** the generated files themselves (first run recorded in CL-007).
+- **Commit:** pending (recorded in CL-006)

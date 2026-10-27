@@ -1,0 +1,102 @@
+/**
+ * The evidence report must count tests exactly as the run printed them and never report a failed
+ * suite as passed.
+ *
+ *   node --no-warnings scripts/evidence_report.test.mjs
+ */
+
+import assert from "node:assert/strict";
+import { parseTestLog } from "./evidence_report.mjs";
+
+let passed = 0;
+let failed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    console.log(`  PASS  ${name}`);
+    passed += 1;
+  } catch (err) {
+    console.log(`  FAIL  ${name}`);
+    console.log(`        ${err.message}`);
+    failed += 1;
+  }
+}
+
+const GREEN = `
+> tsc -p tsconfig.electron.json
+
+=== audit hash chain ===
+auditChain
+  PASS  a
+14 passed, 0 failed
+
+=== sql bundle is current ===
+bundle is current
+
+=== lambda handlers ===
+test_x (__main__.T.test_x) ... ok
+----------------------------------------------------------------------
+Ran 168 tests in 1.425s
+
+OK
+
+============================================================
+All 3 suites passed in 23.2s.
+`;
+
+const RED = `
+=== exam mode ===
+  FAIL  something
+12 passed, 2 failed
+
+=== lambda handlers ===
+Ran 10 tests in 0.1s
+
+FAILED (failures=1, errors=2)
+
+=== sql bundle is current ===
+stale bundle
+
+============================================================
+3 of 3 suites FAILED in 5.0s:
+  - exam mode
+  - lambda handlers
+  - sql bundle is current
+`;
+
+console.log("evidence report parser");
+
+test("a green run is read suite by suite with exact counts", () => {
+  const r = parseTestLog(GREEN);
+  assert.equal(r.allPassed, true);
+  assert.equal(r.seconds, 23.2);
+  assert.deepEqual(r.suites, [
+    { name: "audit hash chain", kind: "JavaScript", total: 14, failed: 0, status: "PASS" },
+    { name: "sql bundle is current", kind: "check", total: null, failed: null, status: "PASS" },
+    { name: "lambda handlers", kind: "Python unittest", total: 168, failed: 0, status: "PASS" },
+  ]);
+});
+
+test("failures are counted and every failed suite is reported as FAIL", () => {
+  const r = parseTestLog(RED);
+  assert.equal(r.allPassed, false);
+  assert.equal(r.seconds, 5.0);
+  assert.deepEqual(r.suites.map((s) => [s.name, s.total, s.failed, s.status]), [
+    ["exam mode", 14, 2, "FAIL"],
+    ["lambda handlers", 10, 3, "FAIL"],
+    ["sql bundle is current", null, null, "FAIL"],
+  ]);
+});
+
+test("Windows line endings parse the same", () => {
+  assert.deepEqual(parseTestLog(GREEN.replace(/\n/g, "\r\n")), parseTestLog(GREEN));
+});
+
+test("a run that never reached the suites is not a pass", () => {
+  const r = parseTestLog("error TS2304: Cannot find name 'x'.\n");
+  assert.equal(r.allPassed, false);
+  assert.deepEqual(r.suites, []);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);
