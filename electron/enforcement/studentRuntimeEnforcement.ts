@@ -140,7 +140,7 @@ export function createStudentRuntimeEnforcement(opts: {
           detail: JSON.stringify({
             source: "browser_history_probe",
             browser: browserName,
-            url: v.url,
+            // The host only: a full URL's path and query can carry personal data (T-02).
             host: v.host,
             matchedBlocked: v.matchedBlocked,
             action: "terminate_browser",

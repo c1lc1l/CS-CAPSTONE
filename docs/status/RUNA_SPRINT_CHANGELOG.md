@@ -8,7 +8,8 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 |---|---|---|---|---|
 | CL-001 | 2026-10-27 | Audit reports and deadline sprint plan | `60d5733` | none (documentation) |
 | CL-002 | 2026-10-27 | T-01 local approval authorization defect | `045b162` | 33 suites passed (250 JS, 196 Python) |
-| CL-003 | 2026-10-27 | T-13 local audit attribution guard | see entry | 34 suites passed (267 JS, 196 Python) |
+| CL-003 | 2026-10-27 | T-13 local audit attribution guard | `32c94f9` | 34 suites passed (267 JS, 196 Python) |
+| CL-004 | 2026-10-27 | T-02 audit data minimization | see entry | 35 suites passed (277 JS, 196 Python); renderer type check clean |
 
 ---
 
@@ -62,4 +63,43 @@ Test counts are taken from the `npm test` output of the commit named in the entr
   - `npm test`: **34 of 34 suites passed** in 19.1 s; 267 JavaScript tests and 196 Python tests, 0 failures. New "audit attribution" suite: 17 passed.
   - Regression proof: the source check run against `electron/main.ts` from `045b162` **fails** ("guard missing").
 - **Chapter 4 evidence:** B3 row "the local audit log accepts only rows the cloud would accept; the rule is proven identical to the cloud's on 15 cases".
-- **Commit:** pending (recorded in CL-004)
+- **Commit:** `32c94f9`
+
+---
+
+## CL-004: audit data minimization (T-02, P0 before participant data)
+
+- **Date:** 2026-10-27
+- **Problem:** audit rows, which are uploaded to the cloud, carried personal content: every assistant prompt in full (`chat_request`), reminder text, full URLs from the site check (`url_flagged`) and from blocked-site enforcement (`browser_policy_enforcement`), and the **entire text of any file read through the assistant** (the read action's evidence was logged as is). Approval requests for vault actions also stored up to 500 characters of the student's prompt.
+- **Change (what each row now records):**
+
+  | Row / record | Before | After |
+  |---|---|---|
+  | `chat_request` | full prompt | prompt length (`chars`) and role |
+  | `student_reminder_fired` | reminder text and delay | delay only |
+  | `url_flagged` (student site check) | full URL | domain (normalized by the main process) |
+  | `browser_policy_enforcement` | full URL and host | browser, host, matched blocklist entry |
+  | `action_executed` / `action_hard_failed` evidence | file text for assistant file reads | path, byte length, `contentOmitted: true` |
+  | Approval request payload and reasoning (vault actions, admin assistant) | up to 500 chars of the prompt; 80-char excerpt in the reasoning | no request text; the payload's path says what would change |
+  | Approval request for a student escalation (email/LMS) | prompt | **unchanged**: staff must read the request to act on it |
+  | Main-process console line for executed actions | full payload (could include written file text) | action type only |
+
+  The text the student sees is unchanged: the assistant still shows a file it read, and reminders still show their text in the toast.
+- **Files:**
+  - `electron/auditPrivacy.ts` (new): pure `evidenceForAudit`
+  - `electron/main.ts`: the three audit rows that record action evidence use it; console line trimmed
+  - `electron/enforcement/studentRuntimeEnforcement.ts`: no full URL in the violation row
+  - `src/app/components/agentic/ProductivityAssistant.tsx`: chat, reminder and approval-payload changes above
+  - `src/app/components/StudentDashboard.tsx`: domain instead of URL in `url_flagged`
+  - `electron/auditPrivacy.test.mjs` (new): 10 tests (2 filter cases, 7 source checks, 1 check that the behavioural model's `distinct_domains`, `blocked_url_count` and `chat_request_count` still come out right from minimized rows)
+  - `scripts/run_tests.mjs`: lists the new suite
+- **Tests:**
+  - `npx tsc --noEmit -p tsconfig.json`: clean.
+  - `npm test`: **35 of 35 suites passed** in 14.2 s; 277 JavaScript tests and 196 Python tests, 0 failures. New "audit data minimization" suite: 10 passed. Session features, field data and field export suites still pass, so the field export is unaffected.
+  - Regression proof: run against the sources of `32c94f9`, **7 of the 10 tests fail** (every source check); the 3 behaviour tests pass on both.
+- **Not changed (remaining gaps, for the team to decide):**
+  - Relative file paths inside the person's own Runa folder are still logged (`runa_files_*` rows, action messages). They say what changed; drop them if the panel reads file names as personal content.
+  - **New finding:** `approval_requests` rows (requester email, escalation text) are not covered by the privacy erase or the retention sweep in `aws/lambda/runa_audit_handler.py` (`_op_privacy_erase`, `_op_retention_sweep`). Fixing it needs a Lambda redeploy, so it is listed as sprint task T-21 and is not done here.
+  - Rows already in the cloud from before this change keep their old content. The handoff says the database was cleared on 2026-10-15; anything written since then is development testing. Clearing it before field testing is the team's call.
+- **Chapter 4 evidence:** privacy-safeguard table (the before/after table above) with the suite output; supports the RA 10173 data-minimization statement once the manuscript wording matches (M-07).
+- **Commit:** pending (recorded in CL-005)

@@ -408,7 +408,6 @@ export const ProductivityAssistant = forwardRef<ProductivityAssistantHandle, Pro
   const runVaultTool = async (
     toolName: string,
     resolved: ResolvedVaultTool | null,
-    prompt: string,
   ) => {
     if (toolName === VAULT_LIST_TOOL || !resolved) {
       const listing = await electron.runaFiles.listDir("");
@@ -436,9 +435,10 @@ export const ProductivityAssistant = forwardRef<ProductivityAssistantHandle, Pro
         type: resolved.actionType,
         scope: "self",
         reversible: resolved.actionType !== "runa_delete_within_vault",
-        payload: { source: "student_assistant_tool_call", prompt: prompt.slice(0, 500), ...resolved.payload },
+        // No request text: the path in the payload says what would change (T-02 data minimization).
+        payload: { source: "student_assistant_tool_call", ...resolved.payload },
         confidence: 0.85,
-        reasoning: `Model selected ${resolved.actionType} for prompt: "${prompt.slice(0, 80)}"`,
+        reasoning: `Model selected ${resolved.actionType} from the student's request.`,
       },
       userId,
       role,
@@ -504,7 +504,8 @@ export const ProductivityAssistant = forwardRef<ProductivityAssistantHandle, Pro
 
     await logAudit({
       eventType: "chat_request",
-      detail: JSON.stringify({ prompt: text, role }),
+      // The length only, never what was typed (T-02 data minimization).
+      detail: JSON.stringify({ chars: text.length, role }),
       actorUserId: userId,
       actorRole: role,
       riskTier: "low",
@@ -526,7 +527,7 @@ export const ProductivityAssistant = forwardRef<ProductivityAssistantHandle, Pro
           pushToast(`Reminder: ${what}`, "info");
           void logAudit({
             eventType: "student_reminder_fired",
-            detail: JSON.stringify({ what, minutes }),
+            detail: JSON.stringify({ minutes }),
             actorUserId: userId,
             actorRole: "student",
             riskTier: "low",
@@ -645,11 +646,12 @@ export const ProductivityAssistant = forwardRef<ProductivityAssistantHandle, Pro
           reversible: isStudentEscalation,
           payload: {
             source: role === "admin" ? "admin_assistant" : "student_assistant",
-            prompt: text.slice(0, 500),
+            // Staff must read an escalated request to act on it; other proposals carry no request text.
+            ...(isStudentEscalation ? { prompt: text.slice(0, 500) } : {}),
             ...(stub.actionPayload ?? {}),
           },
           confidence: 0.85,
-          reasoning: `${role} assistant proposing ${stub.proposeActionType} from prompt: "${text.slice(0, 80)}"`,
+          reasoning: `${role} assistant proposing ${stub.proposeActionType}.`,
         },
         userId,
         role,
@@ -724,7 +726,7 @@ export const ProductivityAssistant = forwardRef<ProductivityAssistantHandle, Pro
         .find((c) => c.resolved !== null || c.call.name === VAULT_LIST_TOOL);
 
       if (ai.ok && selected) {
-        await runVaultTool(selected.call.name, selected.resolved, text);
+        await runVaultTool(selected.call.name, selected.resolved);
         setBusy(false);
         return;
       }

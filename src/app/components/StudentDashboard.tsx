@@ -283,7 +283,8 @@ export function StudentDashboard() {
         pushToast("Suspicious URL detected", "warn");
         void api.audit.log({
           eventType: "url_flagged",
-          detail: JSON.stringify({ url: raw, source: "student_site_check", score: analyzed.data.score ?? null }),
+          // The domain only: a full URL's path and query can carry personal data (T-02).
+          detail: JSON.stringify({ domain: policy.domain || null, source: "student_site_check", score: analyzed.data.score ?? null }),
           actorUserId: studentId || "student",
           actorRole: "student",
           riskTier: "medium",

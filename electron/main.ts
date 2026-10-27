@@ -55,6 +55,7 @@ import { applyPackagedConfig, parsePackagedConfig } from "./packagedConfig";
 import { enqueue, isPermanentRefusal, uploadPlan, type PendingUpload } from "./auditUpload";
 import { approverOf, proposerOf, reviewerOf } from "./approvalAuth";
 import { mayWriteAuditRow } from "./auditActor";
+import { evidenceForAudit } from "./auditPrivacy";
 import { pageBackInTime } from "./auditPaging";
 import { SIDECAR_TOKEN, sidecarHeaders } from "./sidecarAuth";
 import { buildSessionRecord } from "../src/app/agentic/sessionFeatures";
@@ -1276,7 +1277,7 @@ async function pollDispatchedActions(): Promise<void> {
           status: result.status,
           executedOn: station.workstationLabel,
           comlabId: station.comlabId,
-          evidence: result.evidence ?? null,
+          evidence: evidenceForAudit(result.evidence),
         }),
         actorUserId: session.userId,
         actorRole: "student",
@@ -1311,7 +1312,8 @@ async function pollDispatchedActions(): Promise<void> {
 }
 
 async function executeAction(action: AgentAction): Promise<ActionExecutionResult> {
-  console.log("[main] executeAction", action.type, JSON.stringify(action.payload));
+  // The type only: a payload can hold the text of a file being written.
+  console.log("[main] executeAction", action.type);
 
   if (action.type === "runa_create_folder") {
     const rel = String(action.payload.relativePath ?? "").trim();
@@ -3490,7 +3492,7 @@ function registerIpcHandlers(): void {
           actionType: action.type,
           message: result.message,
           status: result.status,
-          evidence: result.evidence ?? null,
+          evidence: evidenceForAudit(result.evidence),
         }),
         actorUserId: requesterId,
         actorRole: requesterRole,
@@ -3588,7 +3590,7 @@ function registerIpcHandlers(): void {
           approvalId: req.id,
           message: result.message,
           status: result.status,
-          evidence: result.evidence ?? null,
+          evidence: evidenceForAudit(result.evidence),
         }),
         actorUserId: approverUserId,
         actorRole: "admin",
