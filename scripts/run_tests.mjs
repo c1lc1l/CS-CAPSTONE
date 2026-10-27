@@ -44,6 +44,7 @@ const SUITES = [
   ["field export to evaluator", ...node("src/app/lib/fieldExport.e2e.test.mjs")],
   ["sql migrations (real Postgres)", ...node("aws/supabase/migrations.test.mjs")],
   ["evidence report parser", ...node("scripts/evidence_report.test.mjs")],
+  ["live readiness assessment", ...node("scripts/check_live_readiness.test.mjs")],
   ["sql bundle is current", "python", ["scripts/build_sql_bundle.py", "--check"]],
   ["lambda handlers", "python", ["aws/lambda/test_lambdas.py"]],
   ["sidecar local token", "python", ["python-service/test_local_token.py"]],

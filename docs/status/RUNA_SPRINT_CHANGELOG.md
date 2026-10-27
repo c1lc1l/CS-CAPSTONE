@@ -11,7 +11,8 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 | CL-003 | 2026-10-27 | T-13 local audit attribution guard | `32c94f9` | 34 suites passed (267 JS, 196 Python) |
 | CL-004 | 2026-10-27 | T-02 audit data minimization | `7a912be` | 35 suites passed (277 JS, 196 Python); renderer type check clean |
 | CL-005 | 2026-10-27 | T-07 reproducible evidence reports (tooling) | `6fc3279` | 36 suites passed (281 JS, 196 Python) |
-| CL-006 | 2026-10-27 | T-04 URL model selection re-run with the shipped forest | see entry | offline ML run, reproduced twice; app code unchanged |
+| CL-006 | 2026-10-27 | T-04 URL model selection re-run with the shipped forest | `10791ce` | offline ML run, reproduced twice; app code unchanged |
+| CL-007 | 2026-10-27 | T-03 read-only live readiness check (script; live run blocked) and T-05 ClamAV plan | see entry | 37 suites passed (287 JS, 196 Python) |
 
 ---
 
@@ -146,4 +147,21 @@ Test counts are taken from the `npm test` output of the commit named in the entr
   - Conclusion allowed in the thesis: best or joint-best on this feature set, chosen for precision at the operating point, ranking quality and interpretability. Not allowed: "beat every baseline on every metric".
 - **Tests:** application code unchanged, so `npm test` was not re-run for this entry.
 - **Chapter 4 evidence:** B4 model-selection table (both protocols) and the deployed model's confusion matrix at the operating threshold. Class: offline (public PhiUSIIL dataset).
-- **Commit:** pending (recorded in CL-007)
+- **Commit:** `10791ce`
+
+---
+
+## CL-007: read-only live readiness check (T-03) and ClamAV plan (T-05)
+
+- **Date:** 2026-10-27
+- **T-03 outcome: BLOCKED.** The live check could not run. `aws sts get-caller-identity --profile Marika` returned "Your session has expired. Please reauthenticate using 'aws login'", and the stored keys of the lowercase `marika` profile were rejected as invalid (`InvalidClientTokenId`). Signing in again is interactive, so it is left to the team. No other profile was used, and no AWS call succeeded, so nothing was read or changed.
+- **What was built instead:** `scripts/check_live_readiness.mjs`, one command that runs only read operations once the login is renewed:
+  - account concurrency limit and any quota-increase requests (`L-B99A9384`);
+  - for each of the four functions: state, runtime, timeout, memory, **environment variable names only** (never values), absence of `RUNA_ALLOW_UNAUTHENTICATED`, function URL auth type, reserved concurrency, last-7-day invocations, errors and throttles;
+  - **deployed code compared with the repository file** (the code package is fetched through its temporary link, which is never printed);
+  - the `runa-supabase-keepalive` EventBridge rule.
+  It writes `docs/evidence/deployment/<date>_live_readiness.md` and exits 1 on any FAIL. With no valid login it prints the `aws login` instruction, writes nothing and exits 3 (verified today).
+- **T-05:** `docs/status/RUNA_CLAMAV_PLAN.md`: options, recommendation (on-demand `clamscan.exe`, installed by ICTC, signatures updated by a scheduled SYSTEM task), behaviour when the scanner is missing (never "clean"), code changes, acceptance tests and risks, with ClamAV documentation sources. No ClamAV code written: waits for decision D-1.
+- **Files:** `scripts/check_live_readiness.mjs` (new), `scripts/check_live_readiness.test.mjs` (new, 6 tests of the grading rules: a missing secret or an unauthenticated-mode flag is a FAIL, drift is a WARN, code that differs from the repository is a FAIL), `scripts/run_tests.mjs`, `docs/evidence/README.md` (deployment folder), `docs/status/RUNA_CLAMAV_PLAN.md` (new), `docs/status/RUNA_DEADLINE_SPRINT.md` (statuses).
+- **Tests:** `npm test`: **37 of 37 suites passed** in 14.3 s; 287 JavaScript tests and 196 Python tests, 0 failures. `node scripts/check_live_readiness.mjs` without a valid login: exit 3, nothing written. The script's AWS path is **untested against the live account** until the login is renewed.
+- **Commit:** pending (recorded in CL-008)
