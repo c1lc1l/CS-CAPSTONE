@@ -13,7 +13,8 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 | CL-005 | 2026-10-27 | T-07 reproducible evidence reports (tooling) | `6fc3279` | 36 suites passed (281 JS, 196 Python) |
 | CL-006 | 2026-10-27 | T-04 URL model selection re-run with the shipped forest | `10791ce` | offline ML run, reproduced twice; app code unchanged |
 | CL-007 | 2026-10-27 | T-03 read-only live readiness check (script; live run blocked) and T-05 ClamAV plan | `17afce4` | 37 suites passed (287 JS, 196 Python) |
-| CL-008 | 2026-10-27 | Fix: evidence report credited Python results to the wrong suites | see entry | 37 suites passed (288 JS, 196 Python) |
+| CL-008 | 2026-10-27 | Fix: evidence report credited Python results to the wrong suites | `302c0cf` | 37 suites passed (288 JS, 196 Python) |
+| CL-009 | 2026-10-27 | First Chapter 4 evidence set (tests, build checksums, ML tables) | see entry | evidence of `302c0cf`: 37 suites passed (288 JS, 196 Python) |
 
 ---
 
@@ -177,4 +178,18 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 - **Files:** `scripts/evidence_report.mjs` (`runMerged`), `scripts/evidence_report.test.mjs` (new test: output written alternately to stdout and stderr is read back in order and credited to the right suites; it fails with the old capture).
 - **Tests:** `npm test`: **37 of 37 suites passed** in 14.4 s; 288 JavaScript tests and 196 Python tests, 0 failures. The evidence parser suite now has 5 tests.
 - **Correction to CL-006:** the model comparison ran in `python-service/.venv-sidecar`, which is Python 3.13.7 (not 3.12 as first written); scikit-learn 1.5.2 as pinned.
-- **Commit:** pending (recorded in CL-009)
+- **Commit:** `302c0cf`
+
+---
+
+## CL-009: first Chapter 4 evidence set
+
+- **Date:** 2026-10-27
+- **Generated on commit `302c0cf`** with `node scripts/evidence_report.mjs tests | build | ml`:
+  - `docs/evidence/automated/2026-10-27_302c0cf_tests.md` and `.log`: **37 of 37 suites passed**; 32 JavaScript suites with 288 tests, 4 Python unittest suites with 196 tests, 1 SQL bundle check; 0 failures.
+  - `docs/evidence/build/2026-10-27_302c0cf_build.md`: the released exe's SHA-256 matches `release/SHA256SUMS.txt`; the sidecar exe hash is recorded. **This exe was built on 2026-10-15 from pre-sprint code** and does not contain the sprint fixes; the release candidate (T-06) replaces it.
+  - `docs/evidence/ml-offline/url_threat_classifier.md`: deployed model on the hold-out, band composition and both model-selection protocols (class: offline, public dataset).
+  - `docs/evidence/ml-simulated/behavioural_anomaly_model.md`: thresholds, ROC/PR-AUC, calibration, leakage screen and baseline comparison (class: simulated, synthetic reference dataset).
+- **Every file lists the 2 uncommitted deletions** of the old rationale drafts at the repository root, which do not touch tested code.
+- The raw test log was scanned for credential-like strings before committing; none found.
+- **Commit:** pending (recorded in the next entry)
