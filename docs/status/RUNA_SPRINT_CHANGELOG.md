@@ -7,7 +7,8 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 | ID | Date | Task | Commit | Tests |
 |---|---|---|---|---|
 | CL-001 | 2026-10-27 | Audit reports and deadline sprint plan | `60d5733` | none (documentation) |
-| CL-002 | 2026-10-27 | T-01 local approval authorization defect | see entry | 33 suites passed (250 JS, 196 Python) |
+| CL-002 | 2026-10-27 | T-01 local approval authorization defect | `045b162` | 33 suites passed (250 JS, 196 Python) |
+| CL-003 | 2026-10-27 | T-13 local audit attribution guard | see entry | 34 suites passed (267 JS, 196 Python) |
 
 ---
 
@@ -42,4 +43,23 @@ Test counts are taken from the `npm test` output of the commit named in the entr
   - Not run: a manual check in the packaged app (admin approves a student request on two PCs). Field scenarios D1, E1 and H5 cover it on the release candidate.
 - **Behaviour unchanged for real users:** only the admin dashboard renders the Approvals Queue (`src/app/components/Dashboard.tsx:99`), professors and students only propose, and vault actions were already confined to the signed-in person's folder.
 - **Chapter 4 evidence:** a security-safeguard row for B3 ("non-administrator cannot approve, reject or annotate requests; identities come from the signed-in session"), with the suite output as the record.
-- **Commit:** pending (recorded in CL-003)
+- **Commit:** `045b162`
+
+---
+
+## CL-003: local audit attribution guard (T-13, P1, same defect class as T-01)
+
+- **Date:** 2026-10-27
+- **Defect:** the renderer's `audit:log` call wrote whatever `actorUserId` and `actorRole` it was given into the PC's hash-chained audit log. The cloud already refused such rows (`_may_write_audit_row`), but the local chain kept them, so a script in a student's renderer could put rows in an administrator's or another student's name into the log that the integrity check vouches for.
+- **Fix:** `audit:log` applies the audit Lambda's own rule on the PC before logging. An administrator may write any row; anyone else only rows about themselves, the machine or the assistant, in their own role; a PC with nobody signed in only machine rows. Refused rows raise `forbidden` and are not written.
+- **Files:**
+  - `electron/auditActor.ts` (new): pure `mayWriteAuditRow`
+  - `electron/main.ts`: `audit:log` calls it before `logEvent`
+  - `electron/auditActor.test.mjs` (new): 17 tests (15 rule cases, 1 contract test that runs the same cases through the Lambda's `_may_write_audit_row` and requires identical answers, 1 source check)
+  - `scripts/run_tests.mjs`: lists the new suite
+- **Compatibility check:** every renderer caller of `audit.log` (App heartbeat, error screens, assistant, monitoring panel, student dashboard) already writes rows the cloud accepts, so none is refused.
+- **Tests:**
+  - `npm test`: **34 of 34 suites passed** in 19.1 s; 267 JavaScript tests and 196 Python tests, 0 failures. New "audit attribution" suite: 17 passed.
+  - Regression proof: the source check run against `electron/main.ts` from `045b162` **fails** ("guard missing").
+- **Chapter 4 evidence:** B3 row "the local audit log accepts only rows the cloud would accept; the rule is proven identical to the cloud's on 15 cases".
+- **Commit:** pending (recorded in CL-004)

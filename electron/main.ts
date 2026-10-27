@@ -54,6 +54,7 @@ import { buildCloudHeaders, clockOffsetFromDate, isSessionRejected, isThrottled,
 import { applyPackagedConfig, parsePackagedConfig } from "./packagedConfig";
 import { enqueue, isPermanentRefusal, uploadPlan, type PendingUpload } from "./auditUpload";
 import { approverOf, proposerOf, reviewerOf } from "./approvalAuth";
+import { mayWriteAuditRow } from "./auditActor";
 import { pageBackInTime } from "./auditPaging";
 import { SIDECAR_TOKEN, sidecarHeaders } from "./sidecarAuth";
 import { buildSessionRecord } from "../src/app/agentic/sessionFeatures";
@@ -3316,6 +3317,8 @@ function registerIpcHandlers(): void {
         threatLevel?: RiskTier;
       },
     ) => {
+      // Same rule as the audit Lambda: a row may not claim to come from staff or from someone else.
+      if (!mayWriteAuditRow(args, store.get("session"))) throw new Error("forbidden");
       logEvent({
         eventType: args.eventType,
         detail: args.detail,
