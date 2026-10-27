@@ -12,7 +12,8 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 | CL-004 | 2026-10-27 | T-02 audit data minimization | `7a912be` | 35 suites passed (277 JS, 196 Python); renderer type check clean |
 | CL-005 | 2026-10-27 | T-07 reproducible evidence reports (tooling) | `6fc3279` | 36 suites passed (281 JS, 196 Python) |
 | CL-006 | 2026-10-27 | T-04 URL model selection re-run with the shipped forest | `10791ce` | offline ML run, reproduced twice; app code unchanged |
-| CL-007 | 2026-10-27 | T-03 read-only live readiness check (script; live run blocked) and T-05 ClamAV plan | see entry | 37 suites passed (287 JS, 196 Python) |
+| CL-007 | 2026-10-27 | T-03 read-only live readiness check (script; live run blocked) and T-05 ClamAV plan | `17afce4` | 37 suites passed (287 JS, 196 Python) |
+| CL-008 | 2026-10-27 | Fix: evidence report credited Python results to the wrong suites | see entry | 37 suites passed (288 JS, 196 Python) |
 
 ---
 
@@ -137,7 +138,7 @@ Test counts are taken from the `npm test` output of the commit named in the entr
   - `ml/url/compare_deploy_baselines.py` (new): identical domain-separated split (GroupShuffleSplit, seed 42; 0 shared domains re-checked); protocol A = the original grouped 3-fold CV with the shipped forest added; protocol B = every model calibrated like the shipped one and scored on the hold-out at 0.7, with confusion counts. Writes new files only.
   - `ml/url/reports/baseline_comparison_deploy_cv.csv`, `..._holdout.csv`, `baseline_comparison_deploy.json` (new)
   - `ml/url/README.md`: the "Open question" replaced by the results and what they do and do not support; the old table kept and scoped to the unregularised forest
-- **Verification (offline, sidecar environment: Python 3.12 venv, scikit-learn 1.5.2):**
+- **Verification (offline, in the sidecar build environment `python-service/.venv-sidecar`: Python 3.13.7, scikit-learn 1.5.2, numpy 2.3.2, pandas 3.0.5):**
   - The earlier table reproduces exactly: Logistic Regression 0.8025, unregularised forest 0.7934, Decision Tree 0.7760, Naive Bayes 0.6880.
   - The shipped forest reproduces `deploy_model_comparison.json` on the hold-out (ROC-AUC 0.8956, precision 0.9704, recall 0.6217, F1 0.7579).
   - Two runs (193.7 s and 181.4 s) gave identical results. Confusion counts reconcile with the reported precision and recall (TP 13,353, FP 408, FN 8,124, TN 26,746; 48,631 hosts).
@@ -164,4 +165,16 @@ Test counts are taken from the `npm test` output of the commit named in the entr
 - **T-05:** `docs/status/RUNA_CLAMAV_PLAN.md`: options, recommendation (on-demand `clamscan.exe`, installed by ICTC, signatures updated by a scheduled SYSTEM task), behaviour when the scanner is missing (never "clean"), code changes, acceptance tests and risks, with ClamAV documentation sources. No ClamAV code written: waits for decision D-1.
 - **Files:** `scripts/check_live_readiness.mjs` (new), `scripts/check_live_readiness.test.mjs` (new, 6 tests of the grading rules: a missing secret or an unauthenticated-mode flag is a FAIL, drift is a WARN, code that differs from the repository is a FAIL), `scripts/run_tests.mjs`, `docs/evidence/README.md` (deployment folder), `docs/status/RUNA_CLAMAV_PLAN.md` (new), `docs/status/RUNA_DEADLINE_SPRINT.md` (statuses).
 - **Tests:** `npm test`: **37 of 37 suites passed** in 14.3 s; 287 JavaScript tests and 196 Python tests, 0 failures. `node scripts/check_live_readiness.mjs` without a valid login: exit 3, nothing written. The script's AWS path is **untested against the live account** until the login is renewed.
-- **Commit:** pending (recorded in CL-008)
+- **Commit:** `17afce4`
+
+---
+
+## CL-008: evidence report credited Python results to the wrong suites (defect in CL-005)
+
+- **Date:** 2026-10-27
+- **Defect:** the first run of `node scripts/evidence_report.mjs tests` captured stdout and stderr separately and joined them. Python unittest writes its results to stderr, so every Python result landed after the last suite header: the report showed one Python suite with 168 tests credited to "field evaluation" and three Python suites as unparsed checks. Those files were never committed and have been deleted.
+- **Fix:** the test run's stdout and stderr now go to one file through the shell (`> file 2>&1`), keeping the order the suites wrote them, exactly like a manual `npm test > log 2>&1`.
+- **Files:** `scripts/evidence_report.mjs` (`runMerged`), `scripts/evidence_report.test.mjs` (new test: output written alternately to stdout and stderr is read back in order and credited to the right suites; it fails with the old capture).
+- **Tests:** `npm test`: **37 of 37 suites passed** in 14.4 s; 288 JavaScript tests and 196 Python tests, 0 failures. The evidence parser suite now has 5 tests.
+- **Correction to CL-006:** the model comparison ran in `python-service/.venv-sidecar`, which is Python 3.13.7 (not 3.12 as first written); scikit-learn 1.5.2 as pinned.
+- **Commit:** pending (recorded in CL-009)

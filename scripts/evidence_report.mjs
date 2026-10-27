@@ -13,7 +13,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -25,6 +25,22 @@ const shell = process.platform === "win32";
 function run(cmd, args) {
   const r = spawnSync(cmd, args, { cwd: ROOT, encoding: "utf8", shell, maxBuffer: 64 * 1024 * 1024 });
   return { status: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
+}
+
+/**
+ * Runs a shell command with stdout and stderr merged into one file, in the order they were written.
+ * Capturing the two pipes separately and joining them put every Python unittest result (which goes to
+ * stderr) after the last suite header, so counts were credited to the wrong suites. Exported for its test.
+ */
+export function runMerged(command) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "runa-evidence-"));
+  const file = path.join(dir, "out.log");
+  try {
+    const r = spawnSync(`${command} > "${file}" 2>&1`, { cwd: ROOT, shell: true });
+    return { status: r.status, out: existsSync(file) ? readFileSync(file, "utf8") : "" };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 const firstLine = (cmd, args) => run(cmd, args).out.trim().split(/\r?\n/)[0] ?? "";
 
@@ -117,7 +133,7 @@ function testsReport() {
   const p = provenance();
   console.log("running npm test ...");
   const started = Date.now();
-  const r = run("npm", ["test"]);
+  const r = runMerged("npm test");
   const parsed = parseTestLog(r.out);
   const sum = (kind, key) => parsed.suites.filter((s) => s.kind === kind).reduce((n, s) => n + (s[key] ?? 0), 0);
   const failedSuites = parsed.suites.filter((s) => s.status === "FAIL");

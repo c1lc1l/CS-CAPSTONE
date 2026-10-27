@@ -6,7 +6,7 @@
  */
 
 import assert from "node:assert/strict";
-import { parseTestLog } from "./evidence_report.mjs";
+import { parseTestLog, runMerged } from "./evidence_report.mjs";
 
 let passed = 0;
 let failed = 0;
@@ -90,6 +90,13 @@ test("failures are counted and every failed suite is reported as FAIL", () => {
 
 test("Windows line endings parse the same", () => {
   assert.deepEqual(parseTestLog(GREEN.replace(/\n/g, "\r\n")), parseTestLog(GREEN));
+});
+
+test("stdout and stderr are captured in the order they were written (unittest reports on stderr)", () => {
+  const script = "process.stdout.write('=== a ===\\n'); process.stderr.write('Ran 2 tests in 0.1s\\n'); process.stdout.write('=== b ===\\n'); process.stderr.write('Ran 3 tests in 0.1s\\n')";
+  const r = runMerged(`node -e "${script}"`);
+  assert.equal(r.status, 0);
+  assert.deepEqual(parseTestLog(r.out).suites.map((s) => [s.name, s.total]), [["a", 2], ["b", 3]]);
 });
 
 test("a run that never reached the suites is not a pass", () => {
