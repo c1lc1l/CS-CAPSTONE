@@ -12,6 +12,8 @@ These run the **real compiled main process** (`dist-electron/electron/main.js`) 
 
 Run `npm run build:electron` first.
 
+`scripts/validate_packaged.mjs` tests a **built release candidate** the same way, through the real portable wrapper with the cloud blocked at a local proxy: `node --no-warnings scripts/validate_packaged.mjs "release/rc/<exe>"`. It opens a window for a few minutes, and it is not part of `npm test`.
+
 ## What these are not
 
 **None of these is an end-to-end test.** Nothing here touches AWS, Supabase, a packaged exe, the portable wrapper, real browsers or a laboratory PC. Those are covered by the release smoke test in `docs/demo-preflight/RUNA_RELEASE_GATE_REPORT.md`.
