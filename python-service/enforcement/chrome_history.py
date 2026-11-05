@@ -47,20 +47,32 @@ _CHROMIUM = (
     ("brave", ("BraveSoftware", "Brave-Browser", "User Data")),
 )
 
-_CHROMIUM_SQL = """
-    SELECT u.url
+# Both return (url, visit time in Unix ms), newest first, for visits at or after a bound in the
+# browser's own units (see _bound). Chromium counts microseconds since 1601-01-01; Firefox since 1970.
+_CHROMIUM_EPOCH_OFFSET_MS = 11644473600000
+_CHROMIUM_SQL = f"""
+    SELECT u.url, v.visit_time / 1000 - {_CHROMIUM_EPOCH_OFFSET_MS}
     FROM urls u
     INNER JOIN visits v ON u.id = v.url
+    WHERE v.visit_time >= ?
     ORDER BY v.visit_time DESC
     LIMIT ?
 """
 _FIREFOX_SQL = """
-    SELECT p.url
+    SELECT p.url, v.visit_date / 1000
     FROM moz_places p
     INNER JOIN moz_historyvisits v ON p.id = v.place_id
+    WHERE v.visit_date >= ?
     ORDER BY v.visit_date DESC
     LIMIT ?
 """
+
+
+def _bound(sql: str, since_ms: int) -> int:
+    """`since_ms` (Unix ms) in the browser's own visit-time units; 0 stays 0, meaning no bound."""
+    if since_ms <= 0:
+        return 0
+    return (since_ms + _CHROMIUM_EPOCH_OFFSET_MS) * 1000 if sql is _CHROMIUM_SQL else since_ms * 1000
 
 
 def _history_sources() -> list[tuple[str, Path, str]]:
@@ -94,7 +106,7 @@ def _chrome_history_path() -> Path | None:
     return None
 
 
-def _scan_one(browser: str, hist: Path, sql: str, blocked_norm: list[str], max_visits: int, seen: set) -> tuple[list[dict], str | None]:
+def _scan_one(browser: str, hist: Path, sql: str, blocked_norm: list[str], max_visits: int, seen: set, since_ms: int = 0) -> tuple[list[dict], str | None]:
     """Violations in one history file. Returns (violations, error)."""
     tmp_path = None
     try:
@@ -111,7 +123,7 @@ def _scan_one(browser: str, hist: Path, sql: str, blocked_norm: list[str], max_v
     try:
         conn = sqlite3.connect(tmp_path)
         try:
-            for (url_row,) in conn.execute(sql, (max_visits,)).fetchall():
+            for url_row, visited_ms in conn.execute(sql, (_bound(sql, since_ms), max_visits)).fetchall():
                 url = str(url_row or "")
                 host = _normalize_host(url)
                 if not host:
@@ -121,7 +133,13 @@ def _scan_one(browser: str, hist: Path, sql: str, blocked_norm: list[str], max_v
                     key = (host, matched)
                     if key not in seen:
                         seen.add(key)
-                        violations.append({"url": url[:2048], "host": host, "matchedBlocked": matched, "browser": browser})
+                        violations.append({
+                            "url": url[:2048],
+                            "host": host,
+                            "matchedBlocked": matched,
+                            "browser": browser,
+                            "visitedAtMs": int(visited_ms or 0),
+                        })
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -139,10 +157,13 @@ def _scan_one(browser: str, hist: Path, sql: str, blocked_norm: list[str], max_v
 def check_blocked_chrome_visits(
     blocked_domains: list[str],
     max_visits: int = 50,
+    since_ms: int = 0,
 ) -> dict:
     """
-    Recent visits to blocked domains across Chrome, Edge, Brave and Firefox.
-    Returns { ok, violations: [{ url, host, matchedBlocked, browser }], browsers, error?, detail? }
+    Recent visits to blocked domains across Chrome, Edge, Brave and Firefox, made at or after
+    `since_ms` (Unix ms; 0 means any time). The caller passes the student's sign-in time, so a visit
+    from before, possibly by someone else on the shared Windows profile, is never blamed on them.
+    Returns { ok, violations: [{ url, host, matchedBlocked, browser, visitedAtMs }], browsers, error?, detail? }
 
     Private (incognito / InPrivate) windows keep no history, so they are not covered here; that
     needs the browser policy that disables them (see docs/DEPLOYMENT_CHECKLIST.md).
@@ -162,7 +183,7 @@ def check_blocked_chrome_visits(
     errors: list[str] = []
     scanned: list[str] = []
     for browser, hist, sql in sources:
-        found, err = _scan_one(browser, hist, sql, blocked_norm, max_visits, seen)
+        found, err = _scan_one(browser, hist, sql, blocked_norm, max_visits, seen, max(0, int(since_ms or 0)))
         violations.extend(found)
         if err:
             errors.append(f"{browser}: {err}")

@@ -43,6 +43,7 @@ import {
 import { sealRow, verifyAuditChain } from "./auditChain";
 import { beginGoogleSignIn, choosePrivateBrowser, SignInFailure, type PendingSignIn } from "./auth/googleSignIn";
 import {
+  failOpenStarted,
   gateState,
   idleDecision,
   isExpired,
@@ -56,6 +57,19 @@ import { enqueue, isPermanentRefusal, uploadPlan, type PendingUpload } from "./a
 import { approverOf, NOT_PENDING, proposerOf, reviewerOf } from "./approvalAuth";
 import { mayWriteAuditRow } from "./auditActor";
 import { evidenceForAudit } from "./auditPrivacy";
+import { persistBlockedDomain } from "./blocklistPersist";
+import { createStartupTimer } from "./startupTimings";
+import { focusExistingWindow } from "./singleInstance";
+import {
+  mayMergeLocalAttendance,
+  NOT_PERMITTED,
+  recordViewer,
+  SIGN_IN_REQUIRED,
+  visibleAuditRows,
+  visibleQueueRows,
+  type RecordRole,
+  type RecordViewer,
+} from "./recordAccess";
 import { decideInCloud, sameDecision, sameLatestComment, type CloudQueue, type DecisionFailure } from "./approvalDecision";
 import { pageBackInTime } from "./auditPaging";
 import { SIDECAR_TOKEN, sidecarHeaders } from "./sidecarAuth";
@@ -66,6 +80,13 @@ import {
   type ClipboardHistoryBackup,
   type RegExec,
 } from "./enforcement/clipboardHistory";
+
+// The very first thing Runa does. A second launch shares this PC's store with the running app, so it
+// must leave before it touches anything: app.quit() would fire before-quit, whose cleanup signs out the
+// student still using the first window and closes their attendance. app.exit() skips that, and before
+// the app is ready it ends the process at once (electron/integration/realElectron.test.mjs).
+const isPrimaryInstance = app.requestSingleInstanceLock();
+if (!isPrimaryInstance) app.exit(0);
 
 function loadRootEnvFile(): void {
   const candidates = [
@@ -359,6 +380,31 @@ function pythonBaseUrl(): string {
   return `http://127.0.0.1:${pythonPort}`;
 }
 
+// shortcut: appends about 0.6 KB per launch and is never rotated; add rotation if kept after the pilot.
+const startupMark = createStartupTimer(Date.now() - Math.round(process.uptime() * 1000), (line) =>
+  fsSync.appendFileSync(path.join(app.getPath("userData"), "startup-timings.log"), line),
+);
+startupMark("main_loaded");
+
+/** Startup diagnostics only: when the local protection service first answers, and with which models. */
+async function timeSidecarReady(): Promise<void> {
+  const deadline = Date.now() + 180_000;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${pythonBaseUrl()}/health`, { headers: sidecarHeaders(), signal: AbortSignal.timeout(2_000) });
+      if (res.ok) {
+        const h = (await res.json()) as { models?: { url?: { loaded?: boolean }; behavioral?: { loaded?: boolean } } };
+        startupMark("sidecar_ready", `url_model=${h.models?.url?.loaded === true} behavioral_model=${h.models?.behavioral?.loaded === true}`);
+        return;
+      }
+    } catch {
+      // not listening yet
+    }
+    await new Promise((r) => setTimeout(r, 1_000));
+  }
+  startupMark("sidecar_not_ready_after_180s");
+}
+
 /** True if nothing on this PC is listening on the port. */
 function portIsFree(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -577,6 +623,7 @@ async function cloudCall<T>(
       clockOffsetKnown = true;
     }
     cloudLastReachedAt = Date.now(); // any HTTP answer means the network works
+    startupMark("cloud_first_answer", `status=${res.status}`);
     // Lambda is out of concurrent executions: the request never ran, so it is safe to send again.
     if (isThrottled(res.status)) {
       if (attempt < THROTTLE_RETRIES) {
@@ -753,12 +800,14 @@ async function syncStationDesignation(): Promise<void> {
         comlabId: local.comlabId,
         workstationLabel: local.workstationLabel,
       });
+      startupMark("station_synced", "registered_unassigned");
       store.set("stationManaged", false);
       applyGate();
       return;
     }
 
     const { profile, managed } = resolveProfile(local, res.station);
+    startupMark("station_synced", `managed=${managed}`);
     store.set("stationManaged", managed);
     if (managed && (profile.comlabId !== local.comlabId || profile.workstationLabel !== local.workstationLabel)) {
       store.set("labStationProfile", profile);
@@ -1158,15 +1207,6 @@ async function listBlockedDomainsRemote(): Promise<string[]> {
   }
 }
 
-async function upsertBlockedDomainRemote(domain: string): Promise<void> {
-  try {
-    await cloudCall(CLOUD_ENDPOINTS.policy, { op: "upsert_blocked_domain", domain });
-  } catch (e) {
-    console.error("[main] Cloud upsertBlockedDomain failed:", e);
-    throw new Error(`Cloud policy write failed: ${e instanceof Error ? e.message : String(e)}`);
-  }
-}
-
 let blockedDomainsFetchedAt = 0;
 
 /**
@@ -1470,16 +1510,26 @@ async function executeAction(action: AgentAction): Promise<ActionExecutionResult
         message: "Cannot enforce blocklist: missing valid domain/url.",
       };
     }
+    const saved = await persistBlockedDomain(domain, (d) =>
+      cloudCall<{ ok?: boolean; error?: string }>(CLOUD_ENDPOINTS.policy, { op: "upsert_blocked_domain", domain: d }),
+    );
+    if (!saved.ok) {
+      return {
+        ok: false,
+        status: "hard_failed",
+        message: `Blocklist NOT saved to the cloud (${saved.error}), so no student PC will enforce ${domain}. Propose the block again.`,
+        evidence: { domain },
+      };
+    }
     const current = store.get("blockedDomains") as string[] | undefined;
     const list = Array.isArray(current) ? current : [];
     if (!list.includes(domain)) {
       store.set("blockedDomains", [...list, domain]);
     }
-    void upsertBlockedDomainRemote(domain);
     return {
       ok: true,
       status: "executed",
-      message: `Blocklist enforced for domain: ${domain}`,
+      message: `Blocklist saved to the cloud for domain: ${domain}. Signed-in student PCs pick it up within about 75 s.`,
       evidence: { domain },
     };
   }
@@ -1886,6 +1936,8 @@ function createMainWindow(): BrowserWindow {
     ...(HAS_ICON ? { icon: ICON_PATH } : {}),
   });
 
+  win.webContents.once("did-finish-load", () => startupMark("renderer_loaded"));
+
   // Load the app
   if (IS_DEV) {
     win.loadURL(VITE_DEV_SERVER_URL);
@@ -1933,7 +1985,8 @@ function createMainWindow(): BrowserWindow {
   win.on("close", (event) => {
     if (examQuitLocked || gateLocked) {
       event.preventDefault();
-      if (!win.isDestroyed()) win.minimize();
+      // Under the gate, closing must not hide it; during an exam the student may still use Windows.
+      if (!gateLocked && !win.isDestroyed()) win.minimize();
     }
   });
 
@@ -2210,25 +2263,32 @@ function applyGate(): void {
     signedIn: !!store.get("session"),
     cloudUnreachableMs: Date.now() - cloudLastReachedAt,
   });
+  // Logged on entry from either branch below; it used to be logged only when the lock state was
+  // unchanged, which the usual locked -> fail_open path never is.
+  if (failOpenStarted(lastGateState, state)) {
+    logEvent({
+      eventType: "gate_fail_open",
+      eventDescription: "Sign-in gate opened because the cloud was unreachable.",
+      threatLevel: "medium",
+      detail: "{}",
+      actorUserId: "system",
+      actorRole: "system",
+      riskTier: "medium",
+    });
+  }
+  lastGateState = state;
   const locked = state === "locked";
   const win = mainWindow;
   if (locked === gateLocked) {
-    if (state === "fail_open" && lastGateState !== "fail_open") {
-      logEvent({
-        eventType: "gate_fail_open",
-        eventDescription: "Sign-in gate opened because the cloud was unreachable.",
-        threatLevel: "medium",
-        detail: "{}",
-        actorUserId: "system",
-        actorRole: "system",
-        riskTier: "medium",
-      });
+    // A locked gate that was minimised or hidden (Win+D, Win+M) comes back within one 5 s tick.
+    if (locked && win && !win.isDestroyed() && (win.isMinimized() || !win.isVisible())) {
+      win.restore();
+      win.show();
+      win.focus();
     }
-    lastGateState = state;
     return;
   }
   gateLocked = locked;
-  lastGateState = state;
   if (!win || win.isDestroyed()) return;
   if (locked) {
     win.setKiosk(true);
@@ -2256,6 +2316,14 @@ function readMachineGuid(): void {
 // ─────────────────────────────────────────────
 //  IPC handlers
 // ─────────────────────────────────────────────
+/** The person allowed to read records now, from the stored session only; throws a safe message otherwise. */
+function recordReader(...roles: RecordRole[]): RecordViewer {
+  const viewer = recordViewer(store.get("session"), Date.now());
+  if (!viewer) throw new Error(SIGN_IN_REQUIRED);
+  if (roles.length > 0 && !roles.includes(viewer.role)) throw new Error(NOT_PERMITTED);
+  return viewer;
+}
+
 function registerIpcHandlers(): void {
   migrateLabShortcuts();
 
@@ -2377,7 +2445,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("station:list", async () => {
     requireAdmin();
-    const res = await cloudCall<{ ok?: boolean; stations?: StationRecord[]; error?: string }>(CLOUD_ENDPOINTS.policy, {
+    const res = await staffCloudCall<{ ok?: boolean; stations?: StationRecord[]; error?: string }>(CLOUD_ENDPOINTS.policy, {
       op: "station_list",
     });
     if (res.ok === false) throw new Error(res.error ?? "station_list failed");
@@ -2392,7 +2460,7 @@ function registerIpcHandlers(): void {
       if (!v.ok) throw new Error(v.error);
       const hostname = String(args?.hostname ?? "").trim();
       if (!hostname) throw new Error("hostname required");
-      const res = await cloudCall<{ ok?: boolean; station?: StationRecord; error?: string }>(CLOUD_ENDPOINTS.policy, {
+      const res = await staffCloudCall<{ ok?: boolean; station?: StationRecord; error?: string }>(CLOUD_ENDPOINTS.policy, {
         op: "station_set",
         hostname,
         comlabId: v.profile.comlabId,
@@ -2428,7 +2496,7 @@ function registerIpcHandlers(): void {
     const admin = requireAdmin();
     const host = String(hostname ?? "").trim();
     if (!host) throw new Error("hostname required");
-    const res = await cloudCall<{ ok?: boolean; error?: string }>(CLOUD_ENDPOINTS.policy, { op: "station_delete", hostname: host });
+    const res = await staffCloudCall<{ ok?: boolean; error?: string }>(CLOUD_ENDPOINTS.policy, { op: "station_delete", hostname: host });
     if (res.ok === false) throw new Error(res.error ?? "station_delete failed");
     logEvent({
       eventType: "station_forgotten",
@@ -2449,7 +2517,7 @@ function registerIpcHandlers(): void {
     const admin = requireAdmin();
     const host = String(hostname ?? "").trim();
     if (!host) throw new Error("hostname required");
-    const res = await cloudCall<{ ok?: boolean; error?: string }>(CLOUD_ENDPOINTS.policy, {
+    const res = await staffCloudCall<{ ok?: boolean; error?: string }>(CLOUD_ENDPOINTS.policy, {
       op: "station_clear",
       hostname: host,
     });
@@ -2537,6 +2605,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     "attendance:list",
     async (_e, comlabId: string, limit = 500, opts?: { classId?: number; since?: string }) => {
+      // Students have no attendance listing; the cloud refuses them too.
+      const viewer = recordReader("admin", "professor");
       const cid = String(comlabId || "08").trim();
       const cap = Math.min(1000, Math.max(1, limit));
       const classId = typeof opts?.classId === "number" ? opts.classId : undefined;
@@ -2549,16 +2619,21 @@ function registerIpcHandlers(): void {
         cloudOk = true;
       } catch (e) {
         console.warn("[main] attendance:list: cloud unavailable — using local cache:", e);
+        if (viewer.role !== "admin") {
+          throw new Error(e instanceof Error && e.message === "forbidden" ? NOT_PERMITTED : "Could not load attendance from the server.");
+        }
       }
       if (cloudOk) {
         void flushPendingAttendance();
       }
-      const localRows = getLocalAttendance().filter(
-        (r) =>
-          r.comlabId === cid &&
-          (classId === undefined || r.classId === classId) &&
-          (since === undefined || r.timeIn >= since),
-      );
+      const localRows = !mayMergeLocalAttendance(viewer, cloudOk)
+        ? []
+        : getLocalAttendance().filter(
+            (r) =>
+              r.comlabId === cid &&
+              (classId === undefined || r.classId === classId) &&
+              (since === undefined || r.timeIn >= since),
+          );
       const merged = new Map<string, AttendanceSessionRow>();
       for (const r of remoteRows) merged.set(attendanceDedupeKey(r), { ...r, synced: true });
       for (const r of localRows) {
@@ -2574,6 +2649,7 @@ function registerIpcHandlers(): void {
 
   // ── Classes & rosters ───────────────────────
   ipcMain.handle("classes:list", async (_e, filter?: { professorEmail?: string; comlabId?: string }) => {
+    recordReader();
     const professorEmail = filter?.professorEmail?.trim().toLowerCase() || undefined;
     const comlabId = filter?.comlabId?.trim() || undefined;
     try {
@@ -2614,7 +2690,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("classes:upsert", async (_e, cls: Partial<ClassRow> & { id?: number }) => {
-    const data = await cloudCall<{ ok?: boolean; error?: string; row?: ClassRow }>(CLOUD_ENDPOINTS.audit, {
+    const data = await staffCloudCall<{ ok?: boolean; error?: string; row?: ClassRow }>(CLOUD_ENDPOINTS.audit, {
       op: "class_upsert",
       class: cls,
     });
@@ -2623,7 +2699,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("roster:list", async (_e, classId: number) => {
-    const data = await cloudCall<{ ok?: boolean; rows?: RosterRow[]; error?: string }>(CLOUD_ENDPOINTS.audit, {
+    const data = await staffCloudCall<{ ok?: boolean; rows?: RosterRow[]; error?: string }>(CLOUD_ENDPOINTS.audit, {
       op: "roster_list",
       classId,
     });
@@ -2632,7 +2708,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("roster:replace", async (_e, classId: number, rows: RosterRow[]) => {
-    const data = await cloudCall<{ ok?: boolean; count?: number; error?: string }>(CLOUD_ENDPOINTS.audit, {
+    const data = await staffCloudCall<{ ok?: boolean; count?: number; error?: string }>(CLOUD_ENDPOINTS.audit, {
       op: "roster_replace",
       classId,
       rows,
@@ -2647,6 +2723,16 @@ function registerIpcHandlers(): void {
     if (!who || !roles.includes(who.role)) throw new Error("Your account is not allowed to do that.");
     return { userId: who.userId, role: who.role };
   };
+
+  /** cloudCall for staff actions: a thrown code (server_busy, a refusal) becomes a sentence a person can act on. */
+  async function staffCloudCall<T>(endpoint: string, body: Record<string, unknown>): Promise<T> {
+    try {
+      return await cloudCall<T>(endpoint, body);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      throw new Error(FRIENDLY[msg] ?? msg);
+    }
+  }
 
   const FRIENDLY: Record<string, string> = {
     forbidden: "You do not have permission to do that.",
@@ -2663,17 +2749,14 @@ function registerIpcHandlers(): void {
     station_not_found: "That PC has not registered yet.",
     invalid_term_dates: "The term must end on or after the day it starts.",
     invalid_professor_email: "The professor's email must be an @pcu.edu.ph address.",
+    lab_not_assigned: "You can only add classes in a lab where an administrator has already given you one.",
+    // Raised by cloudCall after its 429 retries; staff toasts used to show the raw code.
+    server_busy: "The Runa server is busy (too many requests at once). Nothing was changed; wait a minute and try again.",
   };
 
   /** Calls a Lambda op and turns an `ok: false` answer into an Error with a message a person can act on. */
   async function cloudOp<T extends { ok?: boolean; error?: string }>(endpoint: string, body: Record<string, unknown>): Promise<T> {
-    let res: T;
-    try {
-      res = await cloudCall<T>(endpoint, body);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      throw new Error(FRIENDLY[msg] ?? msg);
-    }
+    const res = await staffCloudCall<T>(endpoint, body);
     if (res.ok === false) throw new Error(FRIENDLY[res.error ?? ""] ?? res.error ?? "The request failed.");
     return res;
   }
@@ -2907,7 +2990,9 @@ function registerIpcHandlers(): void {
   );
 
   // ── Window controls ─────────────────────────
-  ipcMain.handle("window:minimize", () => mainWindow?.minimize());
+  ipcMain.handle("window:minimize", () => {
+    if (!gateLocked) mainWindow?.minimize(); // the title-bar button must not hide a locked gate
+  });
   ipcMain.handle("window:maximize", () => {
     if (mainWindow?.isMaximized()) mainWindow.unmaximize();
     else mainWindow?.maximize();
@@ -3370,11 +3455,11 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle("audit:list", async (_e, limit = 200, opts?: { excludeTypes?: string[] }) => {
+    const viewer = recordReader();
     const exclude = Array.isArray(opts?.excludeTypes) ? opts.excludeTypes.map(String).slice(0, 10) : [];
-    const viewer = store.get("session");
     // Faculty never read raw audit rows; their risk view comes from roster:risk,
     // which returns only bands and feature names for their own students.
-    if (viewer?.role === "professor") return [];
+    if (viewer.role === "professor") return [];
     // Remote reads are not limited by how much this PC keeps locally.
     const cap = Math.min(1000, Math.max(limit, 250));
     let remoteRows: AuditRow[] = [];
@@ -3388,10 +3473,7 @@ function registerIpcHandlers(): void {
     // order they were written. Saving the cloud copy over it (an earlier bug) broke the chain.
     const merged = mergeAuditStreams(remoteRows, localRows);
     // A shared lab PC's local log holds earlier users' rows too: a student sees only their own.
-    const mine =
-      viewer?.role === "student"
-        ? merged.filter((r) => r.actorUserId.toLowerCase() === viewer.userId.toLowerCase())
-        : merged;
+    const mine = visibleAuditRows(viewer, merged);
     const visible = exclude.length ? mine.filter((r) => !exclude.includes(r.eventType)) : mine;
     return visible.slice(0, limit);
   });
@@ -3530,19 +3612,24 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.handle("agent:list-pending", async () =>
-    (await readQueueShared()).filter((r) => r.status === "pending"),
-  );
+  ipcMain.handle("agent:list-pending", async () => {
+    const viewer = recordReader();
+    return visibleQueueRows(viewer, await readQueueShared()).filter((r) => r.status === "pending");
+  });
 
   // Pending and decided requests from one cloud read, for views that need both.
-  ipcMain.handle("agent:list-all", async () => readQueueShared());
+  ipcMain.handle("agent:list-all", async () => {
+    const viewer = recordReader();
+    return visibleQueueRows(viewer, await readQueueShared());
+  });
 
-  ipcMain.handle("agent:list-history", async (_e, limit = 50) =>
-    (await readQueueShared())
+  ipcMain.handle("agent:list-history", async (_e, limit = 50) => {
+    const viewer = recordReader();
+    return visibleQueueRows(viewer, await readQueueShared())
       .filter((r) => r.status !== "pending")
       .sort((a, b) => b.createdAt - a.createdAt)
-      .slice(0, limit),
-  );
+      .slice(0, limit);
+  });
 
   ipcMain.handle(
     "agent:approve",
@@ -3727,7 +3814,8 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("audit:verify-integrity", () => {
-    const report = verifyAuditChain(getAuditRows());
+    recordReader("admin");
+    const report = verifyAuditChain(getAuditRows(), { retentionLimit: AUDIT_LIMIT });
     // The verification itself is an auditable act: record who checked and what
     // the result was, so integrity checks are part of the trail they inspect.
     const session = store.get("session");
@@ -3746,6 +3834,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle("security:list-quarantined-usb", () => {
+    recordReader("admin");
     const v = store.get("quarantinedUsbEvents") as
       | Array<{ at: number; device: string; reason: string; approvalId?: string }>
       | undefined;
@@ -3998,6 +4087,7 @@ function upgradeAuditChain(): void {
 }
 
 app.whenReady().then(async () => {
+  startupMark("app_ready");
   upgradeAuditChain();
   endLeftoverSession();
   registerIpcHandlers();
@@ -4008,7 +4098,9 @@ app.whenReady().then(async () => {
   }
   pythonPort = await pickSidecarPort(pythonPort);
   startPythonService();
+  void timeSidecarReady();
   mainWindow = createMainWindow();
+  startupMark("window_created");
   tray = createTray();
   syncStudentRuntimeEnforcement();
   // Re-assert the login item from the last settings an administrator pushed to this PC.
@@ -4046,6 +4138,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", (event) => {
+  if (!isPrimaryInstance) return; // this cleanup belongs to the instance that owns the session
   if ((examQuitLocked || gateLocked) && !systemShuttingDown) {
     event.preventDefault();
     return;
@@ -4082,15 +4175,6 @@ app.on("before-quit", (event) => {
   stopPythonService();
 });
 
-// Prevent multiple app instances
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
-  app.quit();
-} else {
-  app.on("second-instance", () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
-  });
-}
+app.on("second-instance", () => {
+  focusExistingWindow(mainWindow);
+});

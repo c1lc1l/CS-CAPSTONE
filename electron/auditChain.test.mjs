@@ -127,20 +127,115 @@ test("truncated window still verifies (retention cap does not false-positive)", 
   assert.equal(report.rowsChecked, 20);
 });
 
-test("legacy rows without hashes do not false-positive", () => {
-  const legacy = [makeRow(1), makeRow(2)]; // never sealed
-  const report = verifyAuditChain(legacy);
-  assert.equal(report.ok, true, report.reason ?? "");
+// Release blocker B-4: a row without a valid hash used to re-anchor the chain instead of failing it.
+test("MISSING rowHash is detected", () => {
+  const rows = buildChain(10);
+  delete rows[4].rowHash;
+  const report = verifyAuditChain(rows);
+  assert.equal(report.ok, false);
+  assert.equal(report.brokenRowId, 5);
+  assert.match(report.reason, /no valid hash/);
 });
 
-test("chain re-anchors after legacy rows", () => {
-  const legacy = [makeRow(1), makeRow(2)];
-  const sealed = [];
-  for (let i = 3; i <= 6; i++) {
-    sealed.push(sealRow(makeRow(i), sealed[sealed.length - 1]));
+test("a MODIFIED row with its hash removed is detected", () => {
+  const rows = buildChain(10);
+  rows[4].detail = "quietly rewritten";
+  delete rows[4].rowHash;
+  assert.equal(verifyAuditChain(rows).ok, false);
+});
+
+test("a modified row with both hash fields removed is detected", () => {
+  const rows = buildChain(10);
+  rows[4].detail = "quietly rewritten";
+  delete rows[4].rowHash;
+  delete rows[4].prevHash;
+  assert.equal(verifyAuditChain(rows).ok, false);
+});
+
+test("a DELETED interior row hidden by stripping the next row's hash is detected", () => {
+  const rows = buildChain(10);
+  rows.splice(5, 1);
+  delete rows[5].rowHash;
+  assert.equal(verifyAuditChain(rows).ok, false);
+});
+
+test("the first row cannot be stripped either", () => {
+  const rows = buildChain(5);
+  rows[0].detail = "rewritten";
+  delete rows[0].rowHash;
+  delete rows[0].prevHash;
+  const report = verifyAuditChain(rows);
+  assert.equal(report.ok, false);
+  assert.equal(report.brokenAtIndex, 0);
+});
+
+test("MALFORMED chain metadata is detected", () => {
+  for (const bad of [
+    (r) => { r.rowHash = "abc"; },
+    (r) => { r.rowHash = r.rowHash.toUpperCase(); },
+    (r) => { r.rowHash = 12345; },
+    (r) => { r.rowHash = ""; },
+    (r) => { r.prevHash = "not-a-hash"; },
+    (r) => { r.prevHash = null; },
+    (r) => { delete r.prevHash; },
+  ]) {
+    const rows = buildChain(6);
+    bad(rows[3]);
+    const report = verifyAuditChain(rows);
+    assert.equal(report.ok, false, bad.toString());
+    assert.equal(report.brokenAtIndex, 3, bad.toString());
   }
-  const report = verifyAuditChain([...legacy, ...sealed]);
-  assert.equal(report.ok, true, report.reason ?? "");
+});
+
+test("a row that is not a record at all is detected", () => {
+  for (const junk of [null, "row", 7]) {
+    const rows = buildChain(4);
+    rows[2] = junk;
+    const report = verifyAuditChain(rows);
+    assert.equal(report.ok, false);
+    assert.equal(report.brokenRowId, null);
+  }
+});
+
+test("LEGACY rows are not part of a protected chain: an unsealed row fails, with a plain reason", () => {
+  // Pre-chain logs are moved to auditLogLegacy at upgrade (see the migration case in
+  // electron/integration/audit.test.mjs), so such a row in the live log is never legitimate.
+  const report = verifyAuditChain([makeRow(1), makeRow(2)]);
+  assert.equal(report.ok, false);
+  assert.match(report.reason, /no valid hash/);
+});
+
+test("RETENTION: a full retained window that does not begin at genesis verifies", () => {
+  const rows = buildChain(60).slice(-50);
+  assert.equal(verifyAuditChain(rows, { retentionLimit: 50 }).ok, true);
+});
+
+test("RETENTION: a log still under the limit that begins at genesis verifies", () => {
+  assert.equal(verifyAuditChain(buildChain(30), { retentionLimit: 50 }).ok, true);
+});
+
+test("RETENTION: oldest rows removed from a log too short for retention to have done it are detected", () => {
+  const report = verifyAuditChain(buildChain(30).slice(5), { retentionLimit: 50 });
+  assert.equal(report.ok, false);
+  assert.match(report.reason, /oldest rows are missing/);
+});
+
+test("RETENTION: one row removed from a full window is detected", () => {
+  const rows = buildChain(60).slice(-50).slice(1);
+  assert.equal(verifyAuditChain(rows, { retentionLimit: 50 }).ok, false);
+});
+
+// Stated so nobody reads more into a pass than it means. A change that fixes these needs a key or an
+// external anchor; see docs/demo-preflight/RUNA_RELEASE_GATE_REPORT.md.
+test("KNOWN LIMIT: a complete rewrite with recomputed hashes still verifies", () => {
+  const rows = buildChain(10);
+  rows[4].detail = "rewritten";
+  for (let i = 4; i < rows.length; i++) sealRow(rows[i], rows[i - 1]);
+  assert.equal(verifyAuditChain(rows, { retentionLimit: 50 }).ok, true);
+});
+
+test("KNOWN LIMIT: rows cut from the end of an unanchored log still verify", () => {
+  assert.equal(verifyAuditChain(buildChain(10).slice(0, 7), { retentionLimit: 50 }).ok, true);
 });
 
 test("empty log verifies", () => {

@@ -3,7 +3,8 @@
  */
 
 import assert from "node:assert/strict";
-import { buildLabTiles, findMultiPcAccounts, summarizeLab, STATION_ONLINE_MS } from "./labStatus.ts";
+import { readFileSync } from "node:fs";
+import { buildLabTiles, findMultiPcAccounts, summarizeLab, stationConnectivity, STATION_ONLINE_MS } from "./labStatus.ts";
 
 let passed = 0;
 let failed = 0;
@@ -114,6 +115,35 @@ test("summary counts occupancy, alerts and students not on any assigned PC", () 
     now: NOW,
   });
   assert.deepEqual(summarizeLab(tiles, openSessions), { capacity: 3, occupied: 2, online: 2, alerts: 1, unplaced: 1 });
+});
+
+// Regression (pilot audit, issue C): assigning stamped last_seen_at, so a switched-off PC looked online.
+test("an assignment the PC has not confirmed is pending sync, not online", () => {
+  const assignedAt = NOW - 10_000;
+  // The deployed Lambda writes last_seen_at equal to assigned_at when an admin assigns.
+  assert.equal(stationConnectivity({ assignedAt, lastSeenAt: assignedAt }, NOW), "pending_sync");
+  // A Lambda that no longer stamps it leaves the older heartbeat in place.
+  assert.equal(stationConnectivity({ assignedAt, lastSeenAt: NOW - 60_000 }, NOW), "pending_sync");
+});
+
+test("a heartbeat after the assignment confirms it; online and offline follow the 5-minute window", () => {
+  assert.equal(stationConnectivity({ assignedAt: NOW - 200_000, lastSeenAt: NOW - 30_000 }, NOW), "online");
+  assert.equal(stationConnectivity({ assignedAt: NOW - STATION_ONLINE_MS * 3, lastSeenAt: NOW - STATION_ONLINE_MS - 1 }, NOW), "offline");
+});
+
+test("an unassigned machine is never pending; its heartbeat alone decides online or offline", () => {
+  assert.equal(stationConnectivity({ assignedAt: 0, lastSeenAt: NOW - 1_000 }, NOW), "online");
+  assert.equal(stationConnectivity({ assignedAt: 0, lastSeenAt: NOW - STATION_ONLINE_MS }, NOW), "offline");
+});
+
+test("source: the STATIONS Last Seen column does not show the time an assignment stamped", () => {
+  const panel = readFileSync(new URL("../components/AdminStationsPanel.tsx", import.meta.url), "utf8");
+  assert.match(panel, /conn === "pending_sync" \? "not confirmed" : ago\(s\.lastSeenAt, now\)/);
+});
+
+test("the monitoring grid does not show a just-assigned, never-confirmed PC as powered on", () => {
+  const [t] = build({ stations: [st("A", "08", "PC-01", { assignedAt: NOW - 5_000, lastSeenAt: NOW - 5_000 })] });
+  assert.equal(t.status, "offline");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

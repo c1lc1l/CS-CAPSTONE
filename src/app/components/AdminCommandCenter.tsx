@@ -22,6 +22,7 @@ import {
 } from "recharts";
 import { COMLAB_IDS, getComlab, type ComlabId } from "../data/comlabs";
 import { buildLabTiles, findMultiPcAccounts, summarizeLab, type PcStatus } from "../lib/labStatus";
+import { serviceRowStatus, type SidecarHealth } from "../lib/sidecarHealth";
 import { isCriticalEvent } from "../lib/criticalEvents";
 import type { ElectronStationRecord } from "../../types/electron";
 import { PRESENCE_LIVE_WINDOW_MS as PRESENCE_WINDOW_MS } from "../constants/presence";
@@ -43,7 +44,7 @@ const PC_STATUS_COLOR: Record<PcStatus, string> = {
   offline: "#1a2235",
 };
 
-type ServiceStatus = "online" | "unknown" | "offline";
+type ServiceStatus = "online" | "unknown" | "degraded" | "offline";
 interface CommandAuditRow {
   id: number;
   createdAt: number;
@@ -129,6 +130,7 @@ function DashboardKPICard({
 function statusPillStyle(status: ServiceStatus): { bg: string; fg: string; label: string } {
   if (status === "online") return { bg: "#4ac77e22", fg: "#4ac77e", label: "ONLINE" };
   if (status === "unknown") return { bg: "#e8821a22", fg: "#e8821a", label: "UNKNOWN" };
+  if (status === "degraded") return { bg: "#e8a83a22", fg: "#e8a83a", label: "DEGRADED" };
   return { bg: "#e05c6a22", fg: "#e05c6a", label: "OFFLINE" };
 }
 
@@ -162,13 +164,13 @@ export function SystemHealthWidget({
     ];
     let securityOnline = false;
     try {
-      const r = await api.python.call<{ status?: string }>("/health", undefined, {
+      const r = await api.python.call<SidecarHealth>("/health", undefined, {
         method: "GET",
         timeoutMs: 4000,
       });
       const ok = !!(r.ok && r.data && (r.data as { status?: string }).status === "ok");
       onHealthResult(ok);
-      next[0] = { ...next[0], status: ok ? "online" : "offline" };
+      next[0] = { ...next[0], status: serviceRowStatus(!!r.ok, (r.data as SidecarHealth) ?? null) };
       securityOnline = ok;
     } catch {
       onHealthResult(null);

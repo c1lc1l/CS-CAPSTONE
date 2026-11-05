@@ -5,10 +5,10 @@ import { COMLAB_DEFINITIONS } from "../data/comlabs";
 import type { ElectronStationRecord } from "../../types/electron";
 import { ADMIN_FONT_MONO, ADMIN_FONT_SANS, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "./admin/adminUiTokens";
 import { isPageHidden } from "../lib/visibility";
+import { stationConnectivity } from "../lib/labStatus";
+import { errorText } from "../lib/ipcError";
 
 const MONO = ADMIN_FONT_MONO;
-/** A machine that has not checked in for this long is shown as offline (it syncs every minute). */
-const OFFLINE_AFTER_MS = 5 * 60_000;
 const PC_LABEL_RE = /^PC-(0[1-9]|[1-9]\d)$/;
 
 function ago(ms: number, now: number): string {
@@ -24,7 +24,7 @@ type Draft = { comlabId: string; label: string };
 /**
  * Admin control of which comlab and PC label each lab machine runs as.
  * Machines register themselves by hostname on first launch; the admin assigns
- * them here and each PC adopts the assignment within about a minute.
+ * them here and each PC adopts the assignment at its next sync (every 2 minutes).
  */
 export function AdminStationsPanel() {
   const api = useElectron();
@@ -40,7 +40,7 @@ export function AdminStationsPanel() {
     try {
       setStations(await api.station.list());
     } catch (e) {
-      pushToast(e instanceof Error ? e.message : "Could not load stations.", "error");
+      pushToast(errorText(e, "Could not load stations."), "error");
     } finally {
       setLoading(false);
       setNow(Date.now());
@@ -74,23 +74,24 @@ export function AdminStationsPanel() {
         const { [s.hostname]: _gone, ...rest } = prev;
         return rest;
       });
-      pushToast(`${s.hostname} assigned to ${label} in COMLAB ${d.comlabId}. The PC applies it within about a minute.`, "info");
+      pushToast(`${s.hostname} assigned to ${label} in COMLAB ${d.comlabId}. The PC applies it at its next sync, within about 2 minutes (PENDING SYNC until then).`, "info");
       await load();
     } catch (e) {
-      pushToast(e instanceof Error ? e.message : "Could not assign the station.", "error");
+      pushToast(errorText(e, "Could not assign the station."), "error");
     } finally {
       setBusyHost(null);
     }
   };
 
   const release = async (s: ElectronStationRecord) => {
+    if (!window.confirm(`Release ${s.hostname} (${s.workstationLabel}, COMLAB ${s.comlabId})? Students cannot sign in on it until it is assigned again.`)) return;
     setBusyHost(s.hostname);
     try {
       await api.station.clear(s.hostname);
       pushToast(`${s.hostname} released.`, "info");
       await load();
     } catch (e) {
-      pushToast(e instanceof Error ? e.message : "Could not release the station.", "error");
+      pushToast(errorText(e, "Could not release the station."), "error");
     } finally {
       setBusyHost(null);
     }
@@ -104,7 +105,7 @@ export function AdminStationsPanel() {
       pushToast(`${s.hostname} removed from the list.`, "info");
       await load();
     } catch (e) {
-      pushToast(e instanceof Error ? e.message : "Could not remove the machine.", "error");
+      pushToast(errorText(e, "Could not remove the machine."), "error");
     } finally {
       setBusyHost(null);
     }
@@ -116,7 +117,7 @@ export function AdminStationsPanel() {
       await api.station.setSettings({ hostname: s.hostname, [key]: !s[key] });
       await load();
     } catch (e) {
-      pushToast(e instanceof Error ? e.message : "Could not change the setting.", "error");
+      pushToast(errorText(e, "Could not change the setting."), "error");
     } finally {
       setBusyHost(null);
     }
@@ -198,7 +199,8 @@ export function AdminStationsPanel() {
               {stations.map((s) => {
                 const d = draftFor(s);
                 const assigned = s.assignedAt > 0;
-                const online = now - s.lastSeenAt < OFFLINE_AFTER_MS;
+                const conn = stationConnectivity(s, now);
+                const online = conn === "online";
                 const dirty = !assigned || d.comlabId !== s.comlabId || d.label.trim().toUpperCase() !== s.workstationLabel;
                 const busy = busyHost === s.hostname;
                 return (
@@ -234,11 +236,11 @@ export function AdminStationsPanel() {
                       <span style={{ color: assigned ? "#4ac77e" : "#e8a83a" }}>
                         {assigned ? "ASSIGNED" : "UNASSIGNED"}
                       </span>
-                      <span className="ml-2" style={{ color: online ? "#4ac77e" : "#4a6080", fontSize: "9px" }}>
-                        {online ? "online" : "offline"}
+                      <span className="ml-2" style={{ color: online ? "#4ac77e" : conn === "pending_sync" ? "#e8a83a" : "#4a6080", fontSize: "9px" }}>
+                        {conn === "pending_sync" ? "pending sync" : conn}
                       </span>
                     </td>
-                    <td className="px-4 py-2.5 text-[#8fa6c4]">{ago(s.lastSeenAt, now)}</td>
+                    <td className="px-4 py-2.5 text-[#8fa6c4]">{conn === "pending_sync" ? "not confirmed" : ago(s.lastSeenAt, now)}</td>
                     <td className="px-4 py-2.5">
                       <div className="flex flex-col gap-1" style={{ fontSize: "9px" }}>
                         {([

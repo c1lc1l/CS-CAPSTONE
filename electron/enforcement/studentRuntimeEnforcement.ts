@@ -19,7 +19,7 @@ export type LogStructuredAudit = (row: {
   riskTier?: RiskTier;
 }) => void;
 
-type ChromeViolation = { url: string; host: string; matchedBlocked: string; browser?: string };
+type ChromeViolation = { url: string; host: string; matchedBlocked: string; browser?: string; visitedAtMs?: number };
 
 async function postSidecar<T>(port: number, path: string, body: unknown, timeoutMs: number, extraHeaders: Record<string, string> = {}): Promise<{ ok: boolean; data?: T; error?: string }> {
   const { default: axios } = await import("axios");
@@ -66,6 +66,16 @@ export function terminateChromeBestEffort(): Promise<void> {
   });
 }
 
+/**
+ * The next history lower bound after a pass that found `violations`: just past the newest one acted on,
+ * so it is not acted on again. A violation without a time (an older sidecar) moves the bound to now.
+ */
+export function nextHistorySince(since: number, violations: Array<{ visitedAtMs?: number }>, now: number): number {
+  let next = since;
+  for (const v of violations) next = Math.max(next, (v.visitedAtMs && v.visitedAtMs > 0 ? v.visitedAtMs : now) + 1);
+  return next;
+}
+
 type Session = { userId: string; role: Role; token: string; persistent: boolean; expiresAt: number } | null;
 
 export function createStudentRuntimeEnforcement(opts: {
@@ -85,7 +95,10 @@ export function createStudentRuntimeEnforcement(opts: {
   let timer: ReturnType<typeof setInterval> | null = null;
   let stopped = false;
 
-  const lastChromeKeys = new Set<string>();
+  // One controller per student session (main.ts recreates it on every sign-in), so history from
+  // before now belongs to someone else. Moved past each hit so the same visit is acted on once but a
+  // new visit to the same site is caught again (it used to be de-duplicated for the whole session).
+  let historySince = Date.now();
   let lastUsbSignature = "";
 
   // A slow sidecar must not let passes pile up and report the same event twice.
@@ -121,16 +134,13 @@ export function createStudentRuntimeEnforcement(opts: {
           violations?: ChromeViolation[];
           detail?: string;
           error?: string;
-        }>(pythonPort, "/enforcement/chrome-policy-check", { blockedDomains: blocked }, 20_000, sidecarHeaders)
+        }>(pythonPort, "/enforcement/chrome-policy-check", { blockedDomains: blocked, sinceMs: historySince }, 20_000, sidecarHeaders)
       : { ok: false as const };
 
     if (chromeRes.ok && chromeRes.data?.violations?.length) {
-      for (const v of chromeRes.data.violations) {
-        const key = `${v.matchedBlocked}|${v.host}`;
-        if (lastChromeKeys.has(key)) continue;
-        lastChromeKeys.add(key);
-        if (lastChromeKeys.size > 32) lastChromeKeys.clear();
-
+      const violations = chromeRes.data.violations;
+      historySince = nextHistorySince(historySince, violations, Date.now());
+      for (const v of violations) {
         const browserName = v.browser ?? "chrome";
         const desc = `Blocked site visit in ${browserName}: ${v.host} (policy: ${v.matchedBlocked}). Browser terminated.`;
         logStructured({

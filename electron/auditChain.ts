@@ -83,51 +83,61 @@ export function sealRow<T extends ChainableAuditRow>(row: T, tail: ChainableAudi
   return row;
 }
 
+const HASH_RE = /^[0-9a-f]{64}$/;
+
+const broken = (i: number, row: Partial<ChainableAuditRow> | null | undefined, reason: string): AuditChainReport => ({
+  ok: false,
+  rowsChecked: i,
+  brokenAtIndex: i,
+  brokenRowId: typeof row?.id === "number" ? row.id : null,
+  reason,
+});
+
 /**
  * Recomputes every hash in sequence and reports the first divergence.
  *
- * The local log is capped, so the oldest entries are eventually dropped.
- * Verification therefore anchors on the first retained hashed row rather than
- * requiring the window to begin at genesis — the guarantee is continuity
- * across the retained window, not since first boot.
+ * Every row in this log is sealed when written: logs from before chaining are moved aside to
+ * auditLogLegacy at upgrade, so a row without a valid hash is a break, never a place to start again.
+ *
+ * The local log is capped, so the oldest entries are eventually dropped and verification anchors on the
+ * first retained row rather than requiring genesis. Trimming happens only past `retentionLimit`, so a
+ * shorter log that does not begin at genesis lost its oldest rows some other way.
+ *
+ * What this cannot detect: the chain is unkeyed and has no anchor outside this file, so someone who can
+ * edit the file can recompute every hash, or cut rows from the end, and it will still verify. Catching
+ * that needs a keyed or externally anchored design.
  */
-export function verifyAuditChain(rows: ChainableAuditRow[]): AuditChainReport {
+export function verifyAuditChain(rows: ChainableAuditRow[], opts: { retentionLimit?: number } = {}): AuditChainReport {
   let prev: string | null = null;
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
 
-    // Rows written before chaining was introduced carry no hash; the chain
-    // re-anchors at the next row that does.
-    if (!row.rowHash) {
-      prev = null;
-      continue;
+    if (!row || typeof row !== "object") {
+      return broken(i, null, "this row is not a valid audit record");
+    }
+    if (typeof row.rowHash !== "string" || !HASH_RE.test(row.rowHash)) {
+      return broken(i, row, "this row has no valid hash — its hash was removed or altered");
+    }
+    if (typeof row.prevHash !== "string" || !HASH_RE.test(row.prevHash)) {
+      return broken(i, row, "this row has no valid link to the row before it — the link was removed or altered");
     }
 
     if (prev === null) {
-      // Anchor: accept this row's stated predecessor, then verify forward.
-      prev = row.prevHash ?? GENESIS_HASH;
+      // Anchor: accept the first row's stated predecessor, then verify forward.
+      const isGenesis = row.prevHash === GENESIS_HASH;
+      if (!isGenesis && opts.retentionLimit !== undefined && rows.length < opts.retentionLimit) {
+        return broken(i, row, "the oldest rows are missing, and the log is too short for retention to have removed them");
+      }
+      prev = row.prevHash;
     }
 
-    if ((row.prevHash ?? GENESIS_HASH) !== prev) {
-      return {
-        ok: false,
-        rowsChecked: i,
-        brokenAtIndex: i,
-        brokenRowId: row.id,
-        reason:
-          "prevHash does not match the preceding row — a row was altered, removed, or reordered",
-      };
+    if (row.prevHash !== prev) {
+      return broken(i, row, "prevHash does not match the preceding row — a row was altered, removed, or reordered");
     }
 
     if (computeRowHash(row, prev) !== row.rowHash) {
-      return {
-        ok: false,
-        rowsChecked: i,
-        brokenAtIndex: i,
-        brokenRowId: row.id,
-        reason: "row content does not match its recorded hash — this row was modified after it was written",
-      };
+      return broken(i, row, "row content does not match its recorded hash — this row was modified after it was written");
     }
 
     prev = row.rowHash;

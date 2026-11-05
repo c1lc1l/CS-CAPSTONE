@@ -23,6 +23,18 @@ export interface StationInfo {
   lastSeenAt: number;
 }
 
+export type StationConnectivity = "online" | "offline" | "pending_sync";
+
+/**
+ * Connectivity from the cloud row, kept apart from assignment. A PC that has not checked in since its
+ * latest assignment has not confirmed it yet ("pending_sync"): assigning stamps last_seen_at on the
+ * deployed Lambda, so a switched-off PC used to look online for 5 minutes (pilot audit, issue C).
+ */
+export function stationConnectivity(s: Pick<StationInfo, "assignedAt" | "lastSeenAt">, now: number): StationConnectivity {
+  if (s.assignedAt > 0 && s.lastSeenAt <= s.assignedAt) return "pending_sync";
+  return now - s.lastSeenAt < STATION_ONLINE_MS ? "online" : "offline";
+}
+
 export interface PcTile {
   /** PC label, e.g. PC-05 */
   id: string;
@@ -94,7 +106,7 @@ export function buildLabTiles(input: LabInputs): PcTile[] {
     .map((s): PcTile => {
       const candidates = byLabel.get(s.workstationLabel.trim().toUpperCase()) ?? [];
       const student = candidates.find((e) => live.has(e.toLowerCase())) ?? candidates[0] ?? null;
-      const online = input.now - s.lastSeenAt < STATION_ONLINE_MS;
+      const online = stationConnectivity(s, input.now) === "online";
 
       let status: PcStatus;
       let band: RiskBand | null = null;

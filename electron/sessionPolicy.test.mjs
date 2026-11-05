@@ -6,9 +6,10 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { isExpired, shouldEndSession, END_BEFORE_EXPIRY_MS, idleDecision, idleLimitFor, gateState, STUDENT_IDLE_LIMIT_SEC, STAFF_IDLE_LIMIT_SEC, IDLE_WARNING_SEC, GATE_FAIL_OPEN_MS } = require(
+const { isExpired, shouldEndSession, END_BEFORE_EXPIRY_MS, idleDecision, idleLimitFor, gateState, failOpenStarted, STUDENT_IDLE_LIMIT_SEC, STAFF_IDLE_LIMIT_SEC, IDLE_WARNING_SEC, GATE_FAIL_OPEN_MS } = require(
   "../dist-electron/electron/auth/sessionPolicy.js",
 );
+import { readFileSync } from "node:fs";
 const { parseMachineGuid } = require("../dist-electron/electron/enforcement/machineId.js");
 
 let passed = 0;
@@ -94,6 +95,37 @@ test("the gate opens by itself if the cloud has been unreachable too long, so a 
   assert.equal(g(GATE_FAIL_OPEN_MS - 1), "locked");
   assert.equal(g(GATE_FAIL_OPEN_MS), "fail_open");
   assert.equal(g(GATE_FAIL_OPEN_MS * 10), "fail_open");
+});
+
+// Regression (pilot audit, issue A): the usual path locked -> fail_open was never audited.
+test("a fail-open is logged once on entry, from locked or open, never while it lasts", () => {
+  assert.equal(failOpenStarted("locked", "fail_open"), true, "the usual path: locked, then 3 min offline");
+  assert.equal(failOpenStarted("open", "fail_open"), true, "signed out while already offline");
+  assert.equal(failOpenStarted("fail_open", "fail_open"), false, "no repeat every 5 s tick");
+  assert.equal(failOpenStarted("fail_open", "locked"), false);
+  assert.equal(failOpenStarted("locked", "open"), false);
+});
+
+const mainSrc = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+const applyGateSrc = mainSrc.slice(mainSrc.indexOf("function applyGate(): void"), mainSrc.indexOf("let lastGateState"));
+
+test("applyGate audits the fail-open before the unchanged-lock early return", () => {
+  const logAt = applyGateSrc.indexOf("failOpenStarted(lastGateState, state)");
+  const earlyReturnAt = applyGateSrc.indexOf("if (locked === gateLocked)");
+  assert.ok(logAt >= 0 && earlyReturnAt > logAt, "the log must not live inside the unchanged-state branch only");
+});
+
+test("a minimised or hidden locked gate is shown again by the 5 s tick", () => {
+  const unchanged = applyGateSrc.slice(applyGateSrc.indexOf("if (locked === gateLocked)"), applyGateSrc.indexOf("gateLocked = locked;"));
+  assert.match(unchanged, /isMinimized\(\)/);
+  assert.match(unchanged, /win\.restore\(\)/);
+});
+
+test("the title-bar minimise and close cannot hide a locked gate", () => {
+  const minimize = mainSrc.slice(mainSrc.indexOf('ipcMain.handle("window:minimize"'), mainSrc.indexOf('ipcMain.handle("window:maximize"'));
+  assert.match(minimize, /if \(!gateLocked\)/);
+  const close = mainSrc.slice(mainSrc.indexOf('win.on("close"'), mainSrc.indexOf('win.on("session-end"'));
+  assert.match(close, /if \(!gateLocked && !win\.isDestroyed\(\)\) win\.minimize\(\)/);
 });
 
 test("MachineGuid is read from reg output and lower-cased; garbage gives empty", () => {

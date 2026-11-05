@@ -1,3 +1,4 @@
+import { errorText } from "../../lib/ipcError";
 import { useRef, useState } from "react";
 import { useElectron } from "../../ipc/useElectron";
 import { parseRosterCsv, type RosterImportResult } from "../../attendance/rosterImport";
@@ -46,7 +47,7 @@ export function RosterImporter({
       if (fileRef.current) fileRef.current.value = "";
       onImported();
     } catch (e) {
-      setMessage(e instanceof Error ? e.message : "Could not save the roster.");
+      setMessage(errorText(e, "Could not save the roster."));
     } finally {
       setBusy(false);
     }

@@ -1,3 +1,4 @@
+import { errorText } from "../../lib/ipcError";
 import { useState } from "react";
 import { useElectron } from "../../ipc/useElectron";
 import { COMLAB_DEFINITIONS } from "../../data/comlabs";
@@ -92,7 +93,7 @@ export function ClassEditor({
       });
       onSaved(saved);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not save the class.");
+      setError(errorText(e, "Could not save the class."));
     } finally {
       setBusy(false);
     }

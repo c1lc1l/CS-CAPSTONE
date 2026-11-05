@@ -464,7 +464,11 @@ def enforcement_chrome_policy_check():
     if not isinstance(raw_list, list):
         return jsonify(ok=False, error="blockedDomains must be an array"), 400
     domains = [str(d).strip() for d in raw_list if str(d).strip()]
-    result = check_blocked_chrome_visits(domains)
+    try:
+        since_ms = max(0, int(body.get("sinceMs") or 0))
+    except (TypeError, ValueError):
+        return jsonify(ok=False, error="sinceMs must be a number"), 400
+    result = check_blocked_chrome_visits(domains, since_ms=since_ms)
     return jsonify(ok=result.get("ok", True), **{k: v for k, v in result.items() if k != "ok"})
 
 

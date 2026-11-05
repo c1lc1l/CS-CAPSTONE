@@ -13,6 +13,7 @@
  * Cross-reference: sprint/agentic-architecture.md §5.
  */
 
+import { errorText } from "../../lib/ipcError";
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, XCircle, MessageCircleQuestion, RefreshCw, Inbox, History } from "lucide-react";
 import type { ApprovalRequest } from "../../agentic/types";
@@ -40,12 +41,6 @@ interface InfoModalState {
   open: boolean;
   request?: ApprovalRequest;
   text: string;
-}
-
-/** The main process's own message, without Electron's "Error invoking remote method ..." prefix. */
-function errorText(err: unknown, fallback: string): string {
-  const msg = err instanceof Error ? err.message : "";
-  return msg.replace(/^Error invoking remote method '[^']*': (?:Error: )?/, "") || fallback;
 }
 
 export function ApprovalsQueue({ currentAdminId, onChange }: ApprovalsQueueProps) {

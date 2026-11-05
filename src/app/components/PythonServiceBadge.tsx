@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { useElectron } from "../ipc/useElectron";
+import { badgeState, type SidecarHealth } from "../lib/sidecarHealth";
 
 const MONO = "'Share Tech Mono', monospace";
 
 type DefinitionsStatus = { engine?: "clamd" | "stub"; definitions?: string | null; detail?: string };
-type HealthBody = {
+type HealthBody = SidecarHealth & {
   status?: string;
   clamd?: boolean;
   usb?: boolean;
@@ -45,10 +46,14 @@ export function PythonServiceBadge() {
     };
   }, [python]);
 
-  const dot =
-    reachable === null ? "#2a3a55" : reachable ? "#4ac77e" : "#e8821a";
-  const label =
-    reachable === null ? "Security service …" : reachable ? "Security service OK" : "Security service offline";
+  const state = badgeState(reachable, health);
+  const dot = { checking: "#2a3a55", ok: "#4ac77e", degraded: "#e8a83a", offline: "#e8821a" }[state];
+  const label = {
+    checking: "Security service …",
+    ok: "Security service OK",
+    degraded: "Security service degraded (models not loaded)",
+    offline: "Security service offline",
+  }[state];
 
   return (
     <div

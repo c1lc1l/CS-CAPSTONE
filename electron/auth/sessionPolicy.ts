@@ -89,3 +89,8 @@ export function gateState(args: {
   if (!args.lockUntilSignIn || args.signedIn) return "open";
   return args.cloudUnreachableMs >= (args.failOpenMs ?? GATE_FAIL_OPEN_MS) ? "fail_open" : "locked";
 }
+
+/** A fail-open is audited once, when the gate enters it, whichever state it came from. */
+export function failOpenStarted(prev: GateState, next: GateState): boolean {
+  return next === "fail_open" && prev !== "fail_open";
+}

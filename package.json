@@ -12,8 +12,12 @@
     "build": "vite build && npm run build:electron",
     "build:sidecar": "python python-service/build_sidecar.py",
     "check:config": "node --no-warnings scripts/check_build_config.mjs",
-    "build:win": "npm run check:config && npm run build && electron-builder --win portable",
+    "verify:sidecar": "python python-service/verify_sidecar.py python-service/service",
+    "release:preflight": "node --no-warnings scripts/release_manifest.mjs --preflight",
+    "release:manifest": "node --no-warnings scripts/release_manifest.mjs release/rc",
+    "build:win": "npm run release:preflight && npm run check:config && npm run build:sidecar && npm run verify:sidecar && npm run build && electron-builder --win portable --config.directories.output=release/rc --config.extraMetadata.version=1.0.1-rc.1 && npm run release:manifest",
     "test": "npm run build:electron && node scripts/run_tests.mjs",
+    "test:electron": "node --no-warnings electron/integration/realElectron.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -120,6 +124,9 @@
     ],
     "win": {
       "target": "portable"
+    },
+    "portable": {
+      "unpackDirName": true
     }
   }
 }

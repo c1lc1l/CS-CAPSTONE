@@ -1248,6 +1248,12 @@ def _guard_class_upsert(body, ctx):
     class_id = _opt_int(c.get("id"))
     if class_id is not None and not _professor_owns_class(ctx, class_id):
         return {"ok": False, "error": "forbidden"}
+    # Exam mode, visitor codes and join codes in a lab follow from having a class there, so a professor
+    # may create or move a class only into a lab where an administrator already gave them one.
+    comlab = str(c.get("comlabId") or "").strip()
+    q = parse.urlencode({"select": "id", "professor_email": f"eq.{c['professorEmail']}", "comlab_id": f"eq.{comlab}", "limit": "1"})
+    if not comlab or not (_http_json("GET", f"{SUPABASE_URL}/rest/v1/{CLASS_TABLE}?{q}", headers=_headers()) or []):
+        return {"ok": False, "error": "lab_not_assigned"}
     return None
 
 

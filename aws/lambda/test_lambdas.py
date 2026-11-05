@@ -336,6 +336,50 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(written["professor_email"], "p@pcu.edu.ph")
         self.assertEqual([c for c in rec.writes() if "/accounts" in c[1]], [], "a professor cannot grant accounts")
 
+    # Regression (pilot audit, role isolation gap 1): a professor could create a class in another lab and
+    # so gain exam-mode, visitor-code and join-code rights there.
+    def _labs_of(self, owner, labs):
+        def responder(method, url, payload):
+            if method == "GET" and "/classes?" in url and "comlab_id=eq." in url:
+                return [{"id": 1}] if any(f"comlab_id=eq.{lab}" in url for lab in labs) else []
+            if method == "GET" and "join_code" in url:
+                return []
+            return [{"id": 9, "professor_email": owner}]
+        return responder
+
+    def _upsert(self, rec, **cls):
+        body = {"courseCode": "CS1", "professorEmail": "p@pcu.edu.ph", "comlabId": "08", "startTime": "09:00", "endTime": "10:00", **cls}
+        return call(self.mod, rec, {"op": "class_upsert", "class": body}, role="professor", user="p@pcu.edu.ph")
+
+    def test_professor_cannot_create_a_class_in_a_lab_they_were_not_given(self):
+        rec = Recorder(self._labs_of("p@pcu.edu.ph", ["08"]))
+        status, body = self._upsert(rec, comlabId="09")
+        self.assertEqual((status, body.get("error")), (403, "lab_not_assigned"))
+        self.assertEqual(rec.writes(), [], "nothing is written")
+
+    def test_professor_cannot_move_their_class_into_another_lab(self):
+        rec = Recorder(self._labs_of("p@pcu.edu.ph", ["08"]))
+        status, body = self._upsert(rec, id=9, comlabId="10")
+        self.assertEqual((status, body.get("error")), (403, "lab_not_assigned"))
+        self.assertEqual(rec.writes(), [])
+
+    def test_professor_with_no_class_anywhere_cannot_create_one(self):
+        status, body = self._upsert(Recorder(self._labs_of("p@pcu.edu.ph", [])), comlabId="08")
+        self.assertEqual((status, body.get("error")), (403, "lab_not_assigned"))
+
+    def test_professor_may_add_or_edit_a_class_in_their_own_lab(self):
+        rec = Recorder(self._labs_of("p@pcu.edu.ph", ["08"]))
+        status, _ = self._upsert(rec, comlabId="08")
+        self.assertEqual(status, 200)
+        self.assertTrue(rec.writes())
+
+    def test_admin_may_create_a_class_in_any_lab(self):
+        rec = Recorder(lambda m, u, p: [] if (m == "GET" and "join_code" in u) else [{"id": 9, "professor_email": "p@pcu.edu.ph"}])
+        body = {"courseCode": "CS1", "professorEmail": "p@pcu.edu.ph", "comlabId": "12", "startTime": "09:00", "endTime": "10:00"}
+        status, _ = call(self.mod, rec, {"op": "class_upsert", "class": body}, role="admin")
+        self.assertEqual(status, 200)
+        self.assertNotIn("comlab_id=eq.", " ".join(u for m, u, p in rec.calls if m == "GET"), "admins skip the lab check")
+
     def test_student_cannot_manage_classes_or_rosters(self):
         for op in ({"op": "class_upsert", "class": {}}, {"op": "roster_list", "classId": 1}, {"op": "attendance_list"}):
             status, _ = call(self.mod, Recorder(), op, role="student", user="a@x.ph")

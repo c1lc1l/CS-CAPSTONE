@@ -40,6 +40,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from verify_sidecar import write_build_info
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 
@@ -117,6 +119,7 @@ def main() -> int:
     if target.exists():
         shutil.rmtree(target)
     shutil.copytree(built, target)
+    write_build_info(target)  # the record verify_sidecar.py checks; packaged with the sidecar
 
     size = sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
     print(f"\nbuilt  {built}")
