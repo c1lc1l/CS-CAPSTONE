@@ -1,0 +1,219 @@
+{
+  "installer": "PCU Lab Portal Setup 1.0.1-rc.2.exe",
+  "sha256": "df12f7fa86c14126712961bf265bbead026d9f0962109299fd3bc8a0d37c100f",
+  "at": "2026-11-05T23:22:18.347Z",
+  "passed": 35,
+  "failed": 0,
+  "results": [
+    {
+      "group": "install",
+      "name": "installs per-user with no elevation",
+      "ok": true,
+      "detail": "31.3 s"
+    },
+    {
+      "group": "fuses",
+      "name": "run-as-Node, NODE_OPTIONS and --inspect are off",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "fuses",
+      "name": "only the integrity-checked app.asar loads",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "debugging refused",
+      "name": "--remote-debugging-port",
+      "ok": true,
+      "detail": "exit 1 in 426 ms, port 29652 never open"
+    },
+    {
+      "group": "debugging refused",
+      "name": "-remote-debugging-port",
+      "ok": true,
+      "detail": "exit 1 in 258 ms, port 29653 never open"
+    },
+    {
+      "group": "debugging refused",
+      "name": "/remote-debugging-port",
+      "ok": true,
+      "detail": "exit 1 in 255 ms, port 29654 never open"
+    },
+    {
+      "group": "debugging refused",
+      "name": "--REMOTE-DEBUGGING-PORT",
+      "ok": true,
+      "detail": "exit 1 in 276 ms, port 29655 never open"
+    },
+    {
+      "group": "debugging refused",
+      "name": "--remote-debugging-port",
+      "ok": true,
+      "detail": "exit 1 in 266 ms, port n/a never open"
+    },
+    {
+      "group": "debugging refused",
+      "name": "--remote-debugging-pipe",
+      "ok": true,
+      "detail": "exit 1 in 268 ms, port n/a never open"
+    },
+    {
+      "group": "debugging refused",
+      "name": "--inspect",
+      "ok": true,
+      "detail": "exit 1 in 264 ms, port 29656 never open"
+    },
+    {
+      "group": "debugging refused",
+      "name": "--inspect-brk",
+      "ok": true,
+      "detail": "exit 1 in 274 ms, port 29657 never open"
+    },
+    {
+      "group": "debugging refused",
+      "name": "--user-data-dir",
+      "ok": true,
+      "detail": "exit 1 in 270 ms, port n/a never open"
+    },
+    {
+      "group": "debugging refused",
+      "name": "--proxy-server",
+      "ok": true,
+      "detail": "exit 1 in 263 ms, port n/a never open"
+    },
+    {
+      "group": "debugging refused",
+      "name": "--host-rules",
+      "ok": true,
+      "detail": "exit 1 in 270 ms, port n/a never open"
+    },
+    {
+      "group": "debugging refused",
+      "name": "--disable-web-security",
+      "ok": true,
+      "detail": "exit 1 in 278 ms, port n/a never open"
+    },
+    {
+      "group": "debugging refused",
+      "name": "--no-sandbox",
+      "ok": true,
+      "detail": "exit 1 in 262 ms, port n/a never open"
+    },
+    {
+      "group": "debugging refused",
+      "name": "no second app session was created",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "debugging refused",
+      "name": "ELECTRON_RUN_AS_NODE does not run code",
+      "ok": true,
+      "detail": "exit 1"
+    },
+    {
+      "group": "integrity",
+      "name": "an app.asar repacked with the test marker does not start",
+      "ok": true,
+      "detail": "exit 4294930435, port never open"
+    },
+    {
+      "group": "ordinary launch",
+      "name": "starts, shows the sign-in screen and the sidecar comes up",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "ordinary launch",
+      "name": "both models report loaded",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "ordinary launch",
+      "name": "the running sidecar is the packaged build",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "ordinary launch",
+      "name": "the cloud refused the placeholder key, so nothing was read or written",
+      "ok": true,
+      "detail": "status 401"
+    },
+    {
+      "group": "ordinary launch",
+      "name": "NODE_OPTIONS opened no inspector",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "ordinary launch",
+      "name": "the app listens on no port at all",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "ordinary launch",
+      "name": "one main process",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "running app",
+      "name": "a hostile launch leaves the first one alone",
+      "ok": true,
+      "detail": "exit 1 in 370 ms"
+    },
+    {
+      "group": "running app",
+      "name": "a plain second launch leaves the first one alone",
+      "ok": true,
+      "detail": "exit 0 in 328 ms"
+    },
+    {
+      "group": "running app",
+      "name": "no debugging endpoint appeared",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "running app",
+      "name": "8 launches at the same instant, round 1",
+      "ok": true,
+      "detail": "0,0,0,0,0,0,0,0"
+    },
+    {
+      "group": "running app",
+      "name": "8 launches at the same instant, round 2",
+      "ok": true,
+      "detail": "0,0,0,0,0,0,0,0"
+    },
+    {
+      "group": "running app",
+      "name": "8 launches at the same instant, round 3",
+      "ok": true,
+      "detail": "0,0,0,0,0,0,0,0"
+    },
+    {
+      "group": "exit",
+      "name": "a normal close stops the app and its sidecar",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "uninstall",
+      "name": "removes the program with no elevation",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "isolation",
+      "name": "this PC's real Runa data is restored byte for byte",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

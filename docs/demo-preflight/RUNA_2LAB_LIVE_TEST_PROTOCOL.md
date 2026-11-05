@@ -1,6 +1,8 @@
-# RUNA two-laboratory live test protocol (with one-laboratory contingency)
+# RUNA live evaluation runbook: two-laboratory protocol with one-laboratory fallback
 
 **Status: proposed. Needs adviser approval.** The adviser's original requirement is four laboratories with about 20 PCs each. This protocol is a **proposed adjustment** and does not replace that requirement in the project documents or the manuscript. Technical basis: [RUNA_2LAB_READINESS_AUDIT.md](RUNA_2LAB_READINESS_AUDIT.md).
+
+**Applies to build 1.0.1-rc.2.** That build requires the cloud changes in [RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md](RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md). Until they are deployed and verified, no stage below may start: older Lambdas do not bind attendance, and an older exe cannot sign students in after they are deployed. The exe and the cloud move together.
 
 **Ground rules**
 - Every outcome in this document is an expectation from the code until it is observed.
@@ -22,13 +24,13 @@
 | Setting | Value |
 |---|---|
 | Labs | Two of **08–12** (one in the contingency) |
-| Build | One RC on every PC, SHA-256 recorded, built and smoke-tested per [RUNA_RELEASE_GATE_REPORT.md](RUNA_RELEASE_GATE_REPORT.md). The Oct 15 exe is a rollback only: it lacks the approval protections |
+| Build | `PCU Lab Portal Setup 1.0.1-rc.2.exe` on every PC, SHA-256 recorded per [RUNA_RELEASE_GATE_REPORT.md](RUNA_RELEASE_GATE_REPORT.md). It installs per user with no administrator rights. Earlier builds are rollback only, and only together with the earlier Lambdas |
 | STATIONS per pilot PC | Assigned; **Kiosk off**; **Full-screen sign-in gate off**; "Start at Windows sign-in" optional (off recommended; launch manually) |
-| Classes | **Created by the administrator only**, one per lab, professor email set, schedule covering the session + 30 min, roster imported. Professors do **not** create or edit classes. |
+| Classes | **Created by the administrator**, one per lab, professor email set, schedule covering the session + 30 min, roster imported. The server now refuses a professor's class in another lab, but keeping creation with the administrator keeps the two labs simple to reconcile |
 | Blocklist | No changes except the single supervised test in section 5.5 |
 | Assistant | One supervised task per student, in staggered order |
-| Admin dashboard | Park on **STATIONS**, or minimise, between observations. Open MONITORING per lab only when observing. Hidden pages stop polling. |
-| Students after sign-in | Minimise RUNA unless the task needs it. Reopen it from the taskbar. On an RC a second launch is safe once smoke test checks 9 and 10 pass, but it is slow. **On the Oct 15 exe, never launch it twice** |
+| Admin dashboard | Any tab. Polls now share requests and back off when the cloud is busy; minimising still stops them, so do that if `server_busy` appears |
+| Students after sign-in | Minimise RUNA unless the task needs it. A second launch brings the window back and changes nothing else |
 
 ## 3. Stages
 
@@ -37,14 +39,14 @@
 | # | Check | Pass |
 |---|---|---|
 | 0.1 | Lab numbers | Both are within 08–12 |
-| 0.2 | Build hash on every candidate PC: `Get-FileHash "C:\Runa\PCU Lab Portal.exe" -Algorithm SHA256` | Matches the chosen build; mismatching PCs excluded |
+| 0.2 | Installer hash on every candidate PC: `Get-FileHash ".\PCU Lab Portal Setup 1.0.1-rc.2.exe" -Algorithm SHA256`. Install: run it, or `/S` for a silent install. No administrator prompt should appear; if one does, stop and tell ICTC | Matches the chosen build; mismatching PCs excluded |
 | 0.3 | Full smoke test on one lab PC (release-gate report, section 8, step 4) | All checks pass, including double-clicks while signed in |
 | 0.4 | Machine identity: `hostname` on every candidate PC | All unique; duplicates excluded |
-| 0.5 | Public IP: one PC per lab opens `https://checkip.amazonaws.com` | Record both; **same IP = shared throttle bucket** (affects stop rules) |
+| 0.5 | Public IP: one PC per lab opens `https://checkip.amazonaws.com` | Record both. Sharing an address no longer lets one lab lock out the other, but the whole address still has one overall ceiling (150 wrong codes in 10 min) |
 | 0.6 | Cloud: owner runs `aws service-quotas get-service-quota --service-code lambda --quota-code L-B99A9384 --profile Marika --region ap-southeast-1` and `aws lambda get-account-settings …` | Record the quota. If unavailable, record **UNKNOWN** and cap at Stage 2. |
-| 0.7 | Admin: SETUP | No red banner |
+| 0.7 | Admin: SETUP | No red banner; migration 12 present |
 | 0.8 | Admin: CLASSES | One class per lab; correct professor email, lab and schedule; roster imported; student code noted |
-| 0.9 | Admin: STATIONS | Pilot PCs assigned; kiosk/gate off; each shows **online**, not *pending sync* (wait ≥3 min after changes) |
+| 0.9 | Admin: STATIONS | Pilot PCs assigned; kiosk/gate off; each shows **online**, not *pending sync* (wait ≥3 min after changes); no identity warning; **blocklist received** on each after a student has signed in there |
 | 0.10 | Sheets printed (section 8); clocks synced to one phone | Done |
 
 ### Stage 1: Canary (1–2 student PCs per lab)
@@ -91,7 +93,7 @@
 
 | Category | Stop and hold at the current count if… | Stop the session if… |
 |---|---|---|
-| Authentication | Any valid user gets `server_busy` twice in a row, or 2+ failures in one group | Any `too_many_attempts` for valid users (wait 10 min; if the IPs are shared, both labs pause) |
+| Authentication | Any valid user gets `server_busy` or `server_error` twice in a row, or 2+ failures in one group | `too_many_attempts` for several valid users in one lab (wait 10 min; the other lab carries on) |
 | Throttling | Throttles > 0 in 2 consecutive minutes (owner), or any user-visible `server_busy` | Sustained throttling for 5 min |
 | Attendance | Any check-in missing after 60 s, or recorded in the wrong class or lab | Two or more incorrect records |
 | Admin visibility | A lab's MONITORING stops updating for 2 min | Admin cannot see a lab for 5 min |
@@ -103,8 +105,8 @@ A hold is a valid result. Report the highest stable count, not the attempted cou
 ## 5. Workflows
 
 ### 5.1 Administrator
-1. Admin tab → email + passphrase.
-2. SETUP → CLASSES → STATIONS (online / pending sync / offline).
+1. Admin tab → email + passphrase. Sign in before students start.
+2. SETUP → CLASSES → STATIONS (online / pending sync / offline, and whether each PC has received the blocklist).
 3. MONITORING → Lab A tab → Lab B tab.
 4. APPROVALS.
 5. AUDIT → **VERIFY INTEGRITY** at the end (screenshot).
@@ -114,7 +116,7 @@ A hold is a valid result. Report the highest stable count, not the attempted cou
 2. Class → LiveClass. Show the **student code** on the projector or board.
 3. Watch check-ins and statuses (present/late).
 4. At the end: Records → confirm time-outs.
-5. Do not create classes or change the lab.
+5. Do not create classes or change the lab during the session.
 
 ### 5.3 Student
 1. Launch RUNA.
@@ -129,19 +131,19 @@ A hold is a valid result. Report the highest stable count, not the attempted cou
 2. Ask one prepared question from the knowledge base (the same wording for everyone, for comparability).
 3. Record the response time and whether the answer used knowledge-base context.
 
-A local "offline" answer counts as a **fallback, not success**. AI throttling shows up as a fallback.
+A local "offline" answer counts as a **fallback, not success**. "The Runa server is busy" is cloud throttling and is recorded separately from an AI provider failure.
 
 ### 5.5 Supervised URL-blocking test (one test PC, once)
 
 | Step | Action | Expected | Capture |
 |---|---|---|---|
 | 1 | Test PC: Chrome Ctrl+H. Confirm `example.org` has not been visited in this session. | – | – |
-| 2 | Admin: ASSISTANT → `Block example.org for the lab` | HIGH-risk request queued | Screenshot |
-| 3 | Admin: APPROVALS → APPROVE | **RC:** "Blocklist saved to the cloud…". **Oct 15 exe:** "Blocklist enforced…" (not proof) | Screenshot |
-| 4 | Admin: POLICY | `example.org` listed (cloud read). If not listed, the write failed: stop the test. | Screenshot |
-| 5 | Wait 75 s. Signed-in student on the test PC visits `example.org` (normal window). | Within about 15–60 s: Chrome closes; tray "RUNA policy enforcement" | Video; times |
+| 2 | Admin: POLICY → Blocklist → type `example.org` → **Propose block** | Listed below the form as **Awaiting approval**; nothing is blocked yet | Screenshot |
+| 3 | Admin: APPROVALS → APPROVE | "Blocklist saved to the cloud…" | Screenshot |
+| 4 | Admin: POLICY | `example.org` listed (cloud read), and the proposal reads **Saved to the cloud; received by n of m assigned PCs**. If it says it is not on the blocklist, the write failed: stop the test | Screenshot |
+| 5 | Wait until the test PC shows **blocklist received** in STATIONS (up to 2 min after a student signs in there). The signed-in student visits `example.org` (normal window) | Within about 15–60 s: Chrome closes; tray "RUNA policy enforcement" | Video; times |
 | 6 | Admin: AUDIT | `browser_policy_enforcement` for that PC | Screenshot |
-| 7 | **Rollback:** POLICY → `example.org` × | "removed from the blocklist." Other PCs stop within about 75 s. | Screenshot |
+| 7 | **Rollback:** POLICY → `example.org` × | "removed from the blocklist." If it says the domain was not listed, nothing was removed: check the list. Other PCs stop within about 75 s | Screenshot |
 
 Label it **reactive blocked-domain enforcement**. The list is global, so step 7 is mandatory.
 
@@ -149,14 +151,24 @@ Label it **reactive blocked-domain enforcement**. The list is global, so step 7 
 
 | Situation | Action |
 |---|---|
-| `server_busy` | Pause sign-ins 2 min; halve the group size; admin minimises the dashboard; stop assistant use |
-| `too_many_attempts` | Stop all sign-ins 10 min (both labs if the IP is shared). Do not clear `auth_failures` without approval. |
+| `server_busy` | Pause sign-ins 2 min; halve the group size; admin minimises the dashboard; stop assistant use. Background reads on each PC pause by themselves for 15–120 s |
+| `too_many_attempts` | Stop sign-ins in that lab for 10 min; check the code on the board and the roster. The other lab and the administrator are not affected unless the whole address reached its ceiling. Do not clear `auth_failures` without approval |
+| `server_error` at sign-in | The cloud or database failed, and the student's details were not rejected or counted. Retry once; if it repeats, hold and have the owner read CloudWatch |
+| "This PC does not match the machine assigned" (`station_conflict`) | Two machines share a hostname, or the hardware changed. Do not use that PC. If the hardware really changed: STATIONS → Release → wait for it to check in → assign again |
+| "not been assigned to a lab" (`unassigned_pc`) | STATIONS: assign the PC; wait for *online*. A student's sign-in is checked against STATIONS by the cloud, so this cannot be worked around at the PC |
 | PC shows *pending sync* > 3 min | Check the PC is on and RUNA is running; check its network |
 | Wrong lab or label | Admin retypes the correct label → Update. If the label is held by another PC: Release (confirm) that one first. |
 | Gate or full-screen stuck (should not happen; both off) | STATIONS untick + wait ≤2.5 min; or sign in; or Task Manager → end PCU Lab Portal |
 | Badge "degraded" or "offline" > 2 min | Close and relaunch RUNA on that PC (signs the user out; they sign in again) |
-| Student appears signed in but is not in MONITORING, or the exe was launched twice | Treat the session as ended. Sign out, sign in again, note it on the sheet, and mark that attendance row for review |
+| Student appears signed in but is not in MONITORING | Sign out, sign in again, note it on the sheet, and mark that attendance row for review. Heartbeats do not reopen a session the 20-minute stale sweep closed, so a PC offline that long needs a fresh sign-in |
 | Blocklist test stuck | POLICY → ×; clear the test PC's history entry; sign out and in |
+
+### 6.1 Rollback in the middle of a pilot
+
+1. Stop new sign-ins. Students sign out, so attendance closes.
+2. Owner restores the Lambdas from the rollback copies (approval package, section 6).
+3. Uninstall rc.2 from the PCs and restore the earlier build. Rolling back only one side leaves students unable to sign in.
+4. Note the time and reason. Never mix builds in one stage.
 
 ## 7. Measurements
 
@@ -196,6 +208,7 @@ Label it **reactive blocked-domain enforcement**. The list is global, so step 7 
 | t5 | STATIONS shows the PC online |
 | t6 | Dashboard after sign-in |
 
+- `startup-timings.log` now also has `signin_interactive`, the moment the sign-in screen first asks the server what it offers, and the sidecar's build id on `sidecar_ready`.
 - **RC builds** also write `startup-timings.log` (stages relative to process start; no personal data; times in UTC) in RUNA's user-data folder. Expected: `%APPDATA%\pcu-lab-portal` (the packaged manifest has no product name); confirm in the smoke test. Copy the log after the session. Extraction time = first log line's clock time − t0.
 - **Cold:** first launch after a Windows restart. **Warm:** relaunch after 30 s.
 - Three runs per sampled PC if time allows.
@@ -210,10 +223,11 @@ Label it **reactive blocked-domain enforcement**. The list is global, so step 7 
 | Metric | Source | Attribution |
 |---|---|---|
 | ConcurrentExecutions (max), Throttles, Errors, Duration (p50/p95) | CloudWatch per function | Lambda |
-| `server_busy` messages | Sheets | Lambda throttling after 3 retries |
+| `server_busy` messages | Sheets | Lambda throttling after retries (reads retry once, writes three times) |
 | `cloud_unreachable` / timeouts | Sheets | Network or Lambda timeout |
-| Database errors (`supabase_http_*` toasts) | Sheets | Supabase |
-| Assistant fallback answers | Sheets | AI Lambda or Groq (cannot be separated client-side) |
+| `server_error` messages | Sheets, then CloudWatch logs | A handler failed; the detail is in the log only |
+| Assistant answers "server is busy" | Sheets | Lambda capacity |
+| Assistant fallback answers | Sheets | AI Lambda or Groq |
 | Recovered after retry | Sheets | Application |
 
 ### 7.6 Usability
@@ -225,6 +239,14 @@ Use only the research instruments approved in Chapter III (the SUS planned in sp
 - comments.
 
 **Do not compute or report a SUS score that was not collected.**
+
+### 7.7 Privacy procedures
+
+- Real student data is used only with the consent notice shown in the app and the researcher's approved data-handling arrangement.
+- Recording sheets use initials, not full names or student numbers. Keep them with the researcher, not at the PC.
+- Attendance is **entered identity plus roster matching**. It records that someone with the class code signed in as that student on that assigned PC. It does not verify who the person is, so always reconcile against the manual roster (8.4) and never report RUNA attendance as verified identity.
+- Lab PCs share one Windows account, and RUNA's local store is plain JSON. Do not sign in as administrator on a student PC.
+- After the pilot: export what the analysis needs, then follow the approved retention period. PCs keep local rows until RUNA is uninstalled and its data folder (`%APPDATA%\pcu-lab-portal`) is removed; uninstalling alone keeps that folder so no student's files are lost by accident.
 
 ## 8. Recording templates
 

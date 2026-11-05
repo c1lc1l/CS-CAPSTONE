@@ -4,38 +4,42 @@
 
 | Field | Value |
 |---|---|
-| Build | `PCU Lab Portal 1.0.1-rc.1.exe` |
-| Expected SHA-256 | `fdd775b0016534da4a2dbcd65208c5f62306231ac6fec8818d5fd3685884f20a` |
-| Source commit | `ba117fa1813b7b175fa55a977f1bda0ffe5ef8fc` |
+| Build | `PCU Lab Portal Setup 1.0.1-rc.2.exe` |
+| Expected SHA-256 | `df12f7fa86c14126712961bf265bbead026d9f0962109299fd3bc8a0d37c100f` |
+| Source commit | `ac0211ee5e410e7635c4daf0014fe5b12912310f` |
 | Date / time | |
 | Lab ID (must be 08–12) | |
 | PC label / hostname | |
 | Windows version, RAM, disk type | |
 | Operators | |
 
-**The exe is unsigned, so expect a SmartScreen prompt: More info → Run anyway.** Do not double-click it in the same instant from several places; ordinary fast double-clicks are what check 10 tests.
+**The installer is unsigned, so expect a SmartScreen prompt: More info → Run anyway. It must not ask for administrator rights; if it does, stop.** It installs under `%LOCALAPPDATA%\Programs` and adds a desktop shortcut.
 
-**Before you start:** an administrator has created a test class in this lab covering the test time, with a test roster. Kiosk and the full-screen gate are **off** for this PC. Copy the exe to local disk (for example `C:\Runa\`), not a network share.
+**Before you start:** the cloud changes in the approval package are deployed and verified; an administrator has created a test class in this lab covering the test time, with a test roster. Kiosk and the full-screen gate are **off** for this PC.
 
 **Mandatory checks are marked ★.** Any failed ★ check stops the rollout. For other failures, write down the exact message and ask the coordinator.
 
 | # | Check | How | Pass | Result | Notes / exact message |
 |---|---|---|---|---|---|
-| 1 ★ | Build SHA-256 | PowerShell: `Get-FileHash "C:\Runa\PCU Lab Portal 1.0.1-rc.1.exe" -Algorithm SHA256` | Matches the value above | | |
-| 2 | Startup readiness | Double-click, stopwatch running. Record seconds to window, and to the badge | Window opens; badge reaches **Security service OK**, not "degraded" | | Window ___ s, badge ___ s |
+| 1 ★ | Installer SHA-256, then install | PowerShell: `Get-FileHash ".\PCU Lab Portal Setup 1.0.1-rc.2.exe" -Algorithm SHA256`. Run the installer | Hash matches the value above; installs with no administrator prompt | | ___ s |
+| 2 | Startup readiness | Open RUNA from the desktop shortcut, stopwatch running. Record seconds to window, and to the badge | Window opens; badge reaches **Security service OK**, not "degraded" | | Window ___ s, badge ___ s |
 | 3 | Sidecar readiness | Administrator: COMMAND → Security Service | **ONLINE**, not DEGRADED or OFFLINE | | |
 | 4 | Lab assignment | Administrator: STATIONS → assign this PC to its lab and label | Saves; a second PC cannot take the same label | | |
 | 5 | Station synchronization | Watch the row. Time until it changes | *pending sync* and "not confirmed", then **online** within about 2.5 min | | ___ s |
 | 6 | Administrator visibility | Administrator: MONITORING → this lab | PC shown under the correct lab | | |
 | 7 ★ | Student authentication | Test student: class code + student number; accept the notice | Dashboard shows the correct lab and PC | | ___ s |
 | 8 ★ | Professor attendance | Professor: faculty code → the class | The check-in appears within about 15 s, in this class only | | ___ s |
-| 9 ★ | **Second launch** | Minimise RUNA. Double-click the exe once. Wait for it to finish | Student **stays signed in**; RUNA comes forward; no error dialog; the professor's record stays open with no time-out; no `logout` row in AUDIT | | |
-| 10 ★ | **Rapid launches** | Double-click the exe three times quickly | As check 9; still one RUNA window; the assistant or dashboard still responds | | |
+| 9 ★ | **Second launch** | Minimise RUNA. Double-click the desktop shortcut once | Student **stays signed in**; RUNA comes forward within seconds; no error dialog; the professor's record stays open with no time-out; no `logout` row in AUDIT | | |
+| 10 ★ | **Rapid launches** | Double-click the shortcut several times as fast as you can, during startup and after sign-in | As check 9; still one RUNA window; the assistant or dashboard still responds | | |
 | 11 | Audit access | On a student session, confirm only that student's own activity is listed. Administrator: AUDIT shows all | Student sees no one else's rows | | |
 | 12 ★ | Sign-out and attendance | Student signs out | Returns to sign-in; the professor's record shows a time-out | | |
 | 13 | Audit integrity | Administrator: AUDIT → **VERIFY INTEGRITY** on this PC | Intact. This means "not altered in a way this check can detect", not "tamper-proof" | | |
 | 14 | Startup timing log | Open `%APPDATA%\pcu-lab-portal\startup-timings.log` | All stages present, and no names or emails. Attach it to this sheet | | |
 | 15 ★ | Cloud errors, clean exit, recovery | Unplug the network. As administrator, try STATIONS → Update: note the message. Reconnect. Close RUNA from the tray while a test student is signed in. Relaunch | A readable message, not a raw code. After closing: student signed out and attendance closed. Relaunch works; nothing left signed in | | |
+
+| 16 ★ | Debugging refused | In PowerShell: `& "$env:LOCALAPPDATA\Programs\pcu-lab-portal\PCU Lab Portal.exe" --remote-debugging-port=9222`, then open `http://127.0.0.1:9222/json` in a browser | The launch does nothing, the page does not load, and any running RUNA is unaffected | | |
+| 17 | Policy received | With a student signed in on this PC, wait 3 min. Administrator: STATIONS | **blocklist received** for this PC | | ___ s |
+| 18 | Uninstall and reinstall | Sign out. Settings → Apps → uninstall. Install again | No administrator prompt; the student's Runa_Folder and the local attendance copy are still there afterwards | | |
 
 ## Result
 

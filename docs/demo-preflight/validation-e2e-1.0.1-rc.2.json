@@ -1,0 +1,379 @@
+{
+  "exe": "PCU Lab Portal.exe",
+  "at": "2026-11-05T23:26:40.861Z",
+  "passed": 58,
+  "failed": 0,
+  "stress": {
+    "launches": 240,
+    "crashes": 0,
+    "crashFree": 240,
+    "upper95": 0.0125,
+    "codes": {
+      "0": 210
+    }
+  },
+  "startupLogSample": [
+    "2026-11-05T23:23:10.008Z main_loaded +215ms",
+    "2026-11-05T23:23:10.045Z app_ready +252ms",
+    "2026-11-05T23:23:10.135Z window_created +342ms",
+    "2026-11-05T23:23:10.671Z renderer_loaded +878ms",
+    "2026-11-05T23:23:10.732Z cloud_first_answer +939ms status=200",
+    "2026-11-05T23:23:10.732Z signin_interactive +939ms",
+    "2026-11-05T23:23:11.018Z station_synced +1225ms managed=true",
+    "2026-11-05T23:23:13.201Z sidecar_ready +3408ms url_model=true behavioral_model=true build=66d126b9a81c",
+    "2026-11-05T23:23:17.703Z main_loaded +215ms",
+    "2026-11-05T23:23:17.732Z app_ready +244ms",
+    "2026-11-05T23:23:17.810Z window_created +322ms",
+    "2026-11-05T23:23:17.861Z cloud_first_answer +373ms status=200"
+  ],
+  "results": [
+    {
+      "group": "startup",
+      "name": "the packaged app opened and its real preload API answers",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "startup",
+      "name": "the sidecar is the packaged one and both models loaded",
+      "ok": true,
+      "detail": "66d126b9a81c"
+    },
+    {
+      "group": "startup",
+      "name": "the station assignment reached this PC",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "startup",
+      "name": "the PC took its lab and label from the cloud",
+      "ok": true,
+      "detail": "{\"comlabId\":\"08\",\"workstationLabel\":\"PC-07\",\"managed\":true}"
+    },
+    {
+      "group": "administrator",
+      "name": "signs in",
+      "ok": true,
+      "detail": "\"\""
+    },
+    {
+      "group": "administrator",
+      "name": "sees both laboratories' classes",
+      "ok": true,
+      "detail": "08,09"
+    },
+    {
+      "group": "administrator",
+      "name": "sees the stations of both laboratories",
+      "ok": true,
+      "detail": "2"
+    },
+    {
+      "group": "administrator",
+      "name": "imports a roster",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "professor A",
+      "name": "signs in with the faculty code",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "professor A",
+      "name": "sees only their own class",
+      "ok": true,
+      "detail": "08"
+    },
+    {
+      "group": "professor A",
+      "name": "cannot create a class in the other laboratory",
+      "ok": true,
+      "detail": "You can only add classes in a lab where an administrator has already given you one."
+    },
+    {
+      "group": "professor A",
+      "name": "cannot read the other class's attendance",
+      "ok": true,
+      "detail": "You do not have permission to view these records."
+    },
+    {
+      "group": "professor A",
+      "name": "cannot read the other class's roster",
+      "ok": true,
+      "detail": "You do not have permission to do that."
+    },
+    {
+      "group": "professor B",
+      "name": "signs in with the faculty code",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "professor B",
+      "name": "sees only their own class",
+      "ok": true,
+      "detail": "09"
+    },
+    {
+      "group": "professor B",
+      "name": "cannot create a class in the other laboratory",
+      "ok": true,
+      "detail": "You can only add classes in a lab where an administrator has already given you one."
+    },
+    {
+      "group": "professor B",
+      "name": "cannot read the other class's attendance",
+      "ok": true,
+      "detail": "You do not have permission to view these records."
+    },
+    {
+      "group": "professor B",
+      "name": "cannot read the other class's roster",
+      "ok": true,
+      "detail": "You do not have permission to do that."
+    },
+    {
+      "group": "student",
+      "name": "signs in with the class code, through two 429 answers",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "student",
+      "name": "the attendance row comes from the session, not the request",
+      "ok": true,
+      "detail": "student.a1@pcu.edu.ph 08 PC-07"
+    },
+    {
+      "group": "student",
+      "name": "an approved assistant task works",
+      "ok": true,
+      "detail": "lambda"
+    },
+    {
+      "group": "student",
+      "name": "asking for the administrator role changes nothing",
+      "ok": true,
+      "detail": "student"
+    },
+    {
+      "group": "student",
+      "name": "a second launch exits cleanly",
+      "ok": true,
+      "detail": "exit 0 in 285 ms"
+    },
+    {
+      "group": "student",
+      "name": "the session survives it",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "student",
+      "name": "attendance stays open in the cloud",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "student",
+      "name": "the window came back",
+      "ok": true,
+      "detail": "hidden before"
+    },
+    {
+      "group": "student",
+      "name": "signing out checks out",
+      "ok": true,
+      "detail": "2026-11-05T23:23:16.822840+00:00"
+    },
+    {
+      "group": "recovery",
+      "name": "a check-out during an outage is kept on the PC",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "recovery",
+      "name": "the session still ended locally",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "recovery",
+      "name": "after a restart the queue replays the check-out",
+      "ok": true,
+      "detail": "2026-11-05T23:23:16.920000+00:00"
+    },
+    {
+      "group": "recovery",
+      "name": "the replay added no second row",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "recovery",
+      "name": "the stored session token is dropped once the row is settled",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "recovery",
+      "name": "a database failure is reported as that, not as a wrong code",
+      "ok": true,
+      "detail": "server_error"
+    },
+    {
+      "group": "recovery",
+      "name": "and it was not counted as a failed attempt",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "recovery",
+      "name": "sign-in works again at once",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "recovery",
+      "name": "the sidecar is running from the package",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "recovery",
+      "name": "a stopped sidecar is reported, not hidden",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "recovery",
+      "name": "the sidecar restarts by itself with its models",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "recovery",
+      "name": "sustained 429s fall back without failing the app",
+      "ok": true,
+      "detail": "\"cached list\""
+    },
+    {
+      "group": "recovery",
+      "name": "and do not end the session",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "security",
+      "name": "no session: the audit log is refused",
+      "ok": true,
+      "detail": "Sign in to view these records."
+    },
+    {
+      "group": "security",
+      "name": "no session: the assistant is refused",
+      "ok": true,
+      "detail": "Sign in to view these records."
+    },
+    {
+      "group": "security",
+      "name": "no session: attendance cannot be written",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "security",
+      "name": "the old renderer check-out route is gone",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "approvals",
+      "name": "a block is HIGH risk and waits for a decision",
+      "ok": true,
+      "detail": "high"
+    },
+    {
+      "group": "approvals",
+      "name": "nothing is on the blocklist yet",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "approvals",
+      "name": "a student cannot approve it",
+      "ok": true,
+      "detail": "Only an administrator can review approval requests."
+    },
+    {
+      "group": "approvals",
+      "name": "still nothing on the blocklist",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "approvals",
+      "name": "a failed save is reported as a failure, never as enforced",
+      "ok": true,
+      "detail": "Blocklist NOT saved to the cloud (server_error), so no student PC will enforce harmless-test.example. Propose the block again."
+    },
+    {
+      "group": "approvals",
+      "name": "and nothing was stored",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "approvals",
+      "name": "an approved block is stored",
+      "ok": true,
+      "detail": "Blocklist saved to the cloud for domain: harmless-test.example. Signed-in student PCs pick it up within about 75 s."
+    },
+    {
+      "group": "approvals",
+      "name": "removing it removes it",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "approvals",
+      "name": "removing what is not there is an error, not a success",
+      "ok": true,
+      "detail": "That domain is not on the blocklist, so nothing was removed."
+    },
+    {
+      "group": "security",
+      "name": "this PC's audit chain verifies after the whole run",
+      "ok": true,
+      "detail": "28 rows"
+    },
+    {
+      "group": "traffic",
+      "name": "no attendance write went up with the shared key alone",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "launch stress",
+      "name": "240 launches, 8 at the same instant, 30 rounds: no launcher crash",
+      "ok": true,
+      "detail": "{\"0\":210}"
+    },
+    {
+      "group": "launch stress",
+      "name": "no unexplained exit codes",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "group": "launch stress",
+      "name": "exactly one app survived every round",
+      "ok": true,
+      "detail": "extra 0, none 0"
+    }
+  ]
+}

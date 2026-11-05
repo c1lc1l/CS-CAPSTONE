@@ -1,0 +1,51 @@
+{
+  "generatedAt": "2026-11-05T23:19:33.556Z",
+  "app": {
+    "name": "pcu-lab-portal",
+    "version": "1.0.1-rc.2"
+  },
+  "packaging": "NSIS per-user installer: no administrator rights, installs under %LOCALAPPDATA%\\Programs",
+  "fuses": {
+    "RunAsNode": false,
+    "EnableNodeOptionsEnvironmentVariable": false,
+    "EnableNodeCliInspectArguments": false,
+    "EnableEmbeddedAsarIntegrityValidation": true,
+    "OnlyLoadAppFromAsar": true
+  },
+  "git": {
+    "commit": "ac0211ee5e410e7635c4daf0014fe5b12912310f",
+    "sourceClean": true
+  },
+  "tools": {
+    "node": "v22.19.0",
+    "electron": "44.7.2",
+    "electronBuilder": "26.15.3"
+  },
+  "sidecar": {
+    "builtAt": "2026-11-05T23:13:18+00:00",
+    "git": {
+      "commit": "ac0211ee5e410e7635c4daf0014fe5b12912310f",
+      "sourceClean": true
+    },
+    "sourceFingerprint": "66d126b9a81ce8021bd789ffbc637263b5df0ebf8fe0f4fcd7d7c224d39fce6d",
+    "exeSha256": "bc4f6baff2c9831106faaf96e4a29339c130695fdc4ae302dede494924a16f9a"
+  },
+  "files": {
+    "exe": {
+      "name": "PCU Lab Portal Setup 1.0.1-rc.2.exe",
+      "sha256": "df12f7fa86c14126712961bf265bbead026d9f0962109299fd3bc8a0d37c100f"
+    },
+    "appAsar": {
+      "sha256": "beb7d798bccdf390b6dcfa5049cfc12cae11194049e2811594daf8fc95856f64"
+    },
+    "sidecarExe": {
+      "sha256": "bc4f6baff2c9831106faaf96e4a29339c130695fdc4ae302dede494924a16f9a"
+    }
+  },
+  "lambdaSourcesLfSha256": {
+    "runa_audit_handler.py": "41c252cfba4ee47bf63c4080a0b8c34e31367eb43874388d6d27eaf0d2d8f17e",
+    "runa_policy_handler.py": "12c74023faa67abbf30df097dba4672dd4973b9c7015d9a9f7c9b66159784197",
+    "runa_approvals_handler.py": "69c0006af72e5d1963ced100136919832fc2c253f9e352905aaaa7e9d214ac5e",
+    "runa_ai_task_handler.py": "e151fef239580949f1c40dff9bbe97e4d2916289d50f9cd33ad7127d92dc12c3"
+  }
+}
