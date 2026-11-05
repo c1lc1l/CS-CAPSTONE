@@ -104,6 +104,15 @@ test("6. a professor cannot read another class or a whole lab, even from the PC'
   assert.equal(r.professor.noClass.mentionsAlice, false);
 });
 
+test("attendance is written only for the signed-in student, and tokens never reach the page", () => {
+  assert.equal(r.attendance.refusedWithoutSession, false);
+  assert.equal(r.attendance.nothingStored, true);
+  assert.equal(r.attendance.storedForTheSession, true);
+  assert.equal(r.attendance.keptItsToken, true, "an offline row keeps the session that can replay it");
+  assert.equal(r.attendance.pageSeesNoToken, true);
+  assert.equal(r.attendance.listingHidesTokens, true);
+});
+
 test("6. with the cloud unreachable a professor gets an error, not the PC's cache", () => {
   assert.equal(r.professor.offline.error, "Could not load attendance from the server.");
   assert.equal(r.professor.offline.mentionsAlice, false);

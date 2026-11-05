@@ -3,8 +3,8 @@
  * only, as "<ISO time> <stage> +<ms since the Electron process started> [note]". It holds no user data
  * (no names, emails, hostnames or URLs) and never leaves the PC.
  *
- * The portable exe unpacks itself before this process exists, so that time is not in the log: compare
- * the first line's clock time with the moment the exe was double-clicked.
+ * To see any delay before this process existed, compare the first line's clock time with the moment
+ * the shortcut was double-clicked.
  *
  * Pure, so it is tested without Electron (startupTimings.test.mjs).
  */

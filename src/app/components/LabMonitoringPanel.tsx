@@ -19,7 +19,7 @@ import { POLICY_BASIS, behaviorForFeatures, describePolicyBasis } from "../const
 import { usePolicyAdoption } from "../hooks/usePolicyAdoption";
 import type { ElectronClassRow } from "../../types/electron";
 import { ADMIN_FONT_MONO, ADMIN_FONT_SANS, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "./admin/adminUiTokens";
-import { isPageHidden } from "../lib/visibility";
+import { pollWhileVisible } from "../lib/visibility";
 
 const MONO = ADMIN_FONT_MONO;
 const GROTESK = ADMIN_FONT_SANS;
@@ -237,10 +237,10 @@ export function LabMonitoringPanel() {
       }
     };
     void load();
-    const t = setInterval(() => { if (!isPageHidden()) void load(); }, 15_000);
+    const t = pollWhileVisible(load, 15_000);
     return () => {
       alive = false;
-      clearInterval(t);
+      t();
     };
   }, [activeTab, api]);
 
@@ -326,10 +326,10 @@ export function LabMonitoringPanel() {
       }
     };
     void look();
-    const t = setInterval(() => { if (!isPageHidden()) void look(); }, 15_000);
+    const t = pollWhileVisible(look, 15_000);
     return () => {
       alive = false;
-      clearInterval(t);
+      t();
     };
   }, [activeTab, api]);
 

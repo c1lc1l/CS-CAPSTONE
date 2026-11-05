@@ -186,6 +186,24 @@ await test("stations default to no remote settings turned on", async () => {
   assert.deepEqual(r, { auto_start: false, kiosk: false, lock_until_sign_in: false, machine_guid: "" });
 });
 
+await test("012: a retried operation is one row, and rows with no operation id never collide", async () => {
+  const add = (op) => db.exec(`insert into lab_attendance_sessions (student_email, comlab_id, time_in, client_op_id) values ('a@x.ph','08',now(),${op}) on conflict (client_op_id) do nothing`);
+  await db.exec("delete from lab_attendance_sessions");
+  await add("'op-1'");
+  await add("'op-1'");
+  await add("null");
+  await add("null");
+  assert.equal((await db.query("select count(*)::int as n from lab_attendance_sessions")).rows[0].n, 3);
+  await db.exec("delete from lab_attendance_sessions");
+});
+
+await test("012: a station row created by an assignment has no last-seen time", async () => {
+  await db.exec("delete from stations");
+  await db.exec("insert into stations (hostname, comlab_id, pc_label, assigned_at) values ('NEW','08','PC-01', now())");
+  assert.equal((await db.query("select last_seen_at from stations")).rows[0].last_seen_at, null);
+  await db.exec("delete from stations");
+});
+
 await test("exam_mode requires an end time", async () => {
   await rejects(db, "insert into exam_mode (comlab_id, enabled) values ('08', true)", /null value|not-null/i);
 });

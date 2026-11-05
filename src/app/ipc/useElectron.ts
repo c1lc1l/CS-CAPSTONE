@@ -167,7 +167,6 @@ const browserStubs: ElectronAPI = {
   },
   attendance: {
     checkIn: async () => true,
-    checkOut: async () => true,
     list: async (): Promise<ElectronAttendanceSessionRow[]> => [],
   },
   classes: {

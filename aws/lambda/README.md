@@ -69,7 +69,7 @@ A PC holds only `RUNA_API_KEY` and `AI_LAMBDA_URL`, built into the exe from `run
 `runa.config.example.json`); nothing else is on a PC. Generate the random values with
 `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 
-AI Lambda: `GROQ_API_KEY` (required), `GROQ_MODEL` (optional, default `llama-3.3-70b-versatile`),
+AI Lambda: `RUNA_TOKEN_SECRET` (the same value as the other Lambdas; once set, a request needs a signed session and its role comes from that session, and until then every caller is treated as a student), `GROQ_API_KEY` (required), `GROQ_MODEL` (optional, default `llama-3.3-70b-versatile`),
 `DEMO_SHARED_TOKEN` (optional, clients then send `x-api-key`), and for retrieval `SUPABASE_URL`,
 `SUPABASE_SERVICE_ROLE_KEY`, optional `RUNA_KB_TABLE`, `RUNA_KB_TOP_K`, `RUNA_KB_MAX_CHUNK_CHARS`.
 See `docs/KNOWLEDGE_BASE_SETUP.md`. Never put `GROQ_API_KEY` on a PC.

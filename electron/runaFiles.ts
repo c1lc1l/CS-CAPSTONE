@@ -1,9 +1,9 @@
 /**
  * runaFiles.ts
  *
- * Student-safe workspace: **Runa_Folder** next to the packaged Runa `.exe`
- * (portable deploy). In development, uses `userData/Runa_Folder` so paths stay
- * writable and predictable. All automation MUST resolve inside this vault.
+ * Student-safe workspace: **Runa_Folder** in the app's data folder, so an upgrade or
+ * uninstall of the program never removes students' files and the program folder need
+ * not be writable. All automation MUST resolve inside this vault.
  */
 
 import path from "path";
@@ -11,34 +11,13 @@ import fs from "fs";
 import { createHash } from "crypto";
 import type { App } from "electron";
 
-/** Folder name beside `Runa.exe` (or under userData in dev). */
+/** Folder name under userData. */
 const VAULT_DIR_NAME = "Runa_Folder";
 /** Hard cap for a single text write from the assistant path. */
 export const MAX_TEXT_FILE_BYTES = 512 * 1024;
 
-let cachedVaultRoot: string | null = null;
-
 export function getRunaVaultRoot(application: App): string {
-  if (cachedVaultRoot) return cachedVaultRoot;
-  const fallback = path.join(application.getPath("userData"), VAULT_DIR_NAME);
-  if (!application.isPackaged) {
-    cachedVaultRoot = fallback;
-    return cachedVaultRoot;
-  }
-  // The portable build unpacks to a temp folder that is deleted on exit, so
-  // process.execPath points there. electron-builder exposes the folder the
-  // user actually launched the .exe from.
-  const launchDir = process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(process.execPath);
-  const besideExe = path.join(launchDir, VAULT_DIR_NAME);
-  try {
-    fs.mkdirSync(besideExe, { recursive: true });
-    fs.accessSync(besideExe, fs.constants.W_OK);
-    cachedVaultRoot = besideExe;
-  } catch {
-    // Read-only location (protected folder, read-only share): keep the vault per user.
-    cachedVaultRoot = fallback;
-  }
-  return cachedVaultRoot;
+  return path.join(application.getPath("userData"), VAULT_DIR_NAME);
 }
 
 /**

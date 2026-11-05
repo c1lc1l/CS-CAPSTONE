@@ -8,7 +8,7 @@ import { listAll } from "../../../agentic/approvalQueue";
 import type { ApprovalRequest } from "../../../agentic/types";
 import type { AuditRow } from "../../../agentic/types";
 import { useElectron } from "../../../ipc/useElectron";
-import { isPageHidden } from "../../../lib/visibility";
+import { pollWhileVisible } from "../../../lib/visibility";
 
 /** The panel is a summary, not a live feed: every 30 s is enough and keeps cloud calls low (see docs). */
 const POLL_MS = 30_000;
@@ -74,8 +74,8 @@ export function useStudentRpaPanelData(studentId: string): StudentRpaPanelData {
 
   useEffect(() => {
     void refresh();
-    const t = window.setInterval(() => { if (!isPageHidden()) void refresh(); }, POLL_MS);
-    return () => window.clearInterval(t);
+    const t = pollWhileVisible(refresh, POLL_MS);
+    return () => t();
   }, [refresh]);
 
   return {

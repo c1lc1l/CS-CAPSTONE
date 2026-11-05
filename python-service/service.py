@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -327,11 +328,21 @@ def _clamd_definitions_status() -> dict:
         return {"engine": "clamd", "definitions": None, "detail": f"clamd unreachable: {e}"}
 
 
+def _build_info():
+    """What the release pipeline wrote beside the frozen exe, so the app can see which build is answering."""
+    try:
+        info = json.loads((Path(sys.executable).parent / "BUILD_INFO.json").read_text(encoding="utf-8"))
+        return {"sourceFingerprint": info.get("sourceFingerprint"), "builtAt": info.get("builtAt")}
+    except (OSError, ValueError):
+        return {"sourceFingerprint": None}
+
+
 @app.get("/health")
 def health():
     backend = _get_usb_backend() if USB_AVAILABLE else None
     return jsonify(
         status="ok",
+        build=_build_info(),
         clamd=CLAMD_AVAILABLE,
         usb=USB_AVAILABLE,
         usbBackendReady=backend is not None,
@@ -582,12 +593,27 @@ def ai_task():
         headers = {"Content-Type": "application/json"}
         if RUNA_API_KEY:
             headers["x-runa-key"] = RUNA_API_KEY
+        # The desktop's main process adds the signed-in person's token; the role above is only a hint.
+        session_token = request.headers.get("x-runa-session", "").strip()
+        if session_token:
+            headers["x-runa-token"] = session_token
         res = requests.post(
             AI_LAMBDA_URL,
             json=lambda_payload,
             headers=headers,
             timeout=LAMBDA_TIMEOUT_SEC,
         )
+        if res.status_code == 429:
+            # The cloud is out of capacity, which is not the same as the AI provider failing.
+            return jsonify(
+                ok=True,
+                busy=True,
+                response="The Runa server is busy right now. Your message was not processed; try again in a minute.",
+                source="cloud_busy",
+                ragCitations=[],
+                ragUsed=False,
+                toolCalls=[],
+            )
         if res.status_code >= 400:
             raise RuntimeError(f"lambda_status_{res.status_code}: {res.text[:240]}")
         body = res.json() if res.content else {}

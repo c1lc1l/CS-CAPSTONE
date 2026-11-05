@@ -6,6 +6,8 @@ import { BEHAVIOR_IDS, POLICY_BASIS, type BehaviorId } from "../constants/policy
 import { CONFIDENCE_THRESHOLD, RISK_RULES } from "../agentic/riskClassifier";
 import { ADMIN_TOOLS, STUDENT_TOOLS } from "../agentic/toolRegistry";
 import { listPending } from "../agentic/approvalQueue";
+import { blockProposalState } from "../lib/labStatus";
+import { pollWhileVisible } from "../lib/visibility";
 import type { RiskTier } from "../agentic/types";
 import { ADMIN_FONT_MONO, ADMIN_FONT_SANS, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "./admin/adminUiTokens";
 
@@ -45,14 +47,55 @@ export function AdminPolicyPanel() {
   const [busy, setBusy] = useState<string | null>(null);
   const [blocked, setBlocked] = useState<string[]>([]);
   const [stats, setStats] = useState<{ proposed: number; approved: number; rejected: number; executed: number; failed: number; pending: number } | null>(null);
+  const [newDomain, setNewDomain] = useState("");
+  const [proposals, setProposals] = useState<Array<{ id: string; domain: string; state: string }>>([]);
 
   const loadBlocked = useCallback(async () => {
     try {
-      setBlocked(await api.security.listBlockedDomains());
+      const list = await api.security.listBlockedDomains();
+      setBlocked(list);
+      const [requests, stations] = await Promise.all([api.agent.listAll(), api.station.list()]);
+      setProposals(
+        requests
+          .filter((r) => r.action.type === "enforce_blocklist")
+          .slice(0, 5)
+          .map((r) => ({ id: r.id, domain: String(r.action.payload?.domain ?? ""), state: blockProposalState(r, list, stations) })),
+      );
     } catch {
       setBlocked([]);
     }
   }, [api]);
+
+  useEffect(() => pollWhileVisible(loadBlocked, 30_000), [loadBlocked]);
+
+  // Goes through the same HIGH-risk approval as any other block: nothing is enforced from this form.
+  const proposeDomain = async () => {
+    const domain = newDomain.trim().toLowerCase();
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) {
+      pushToast("Enter a domain such as example.com.", "warn");
+      return;
+    }
+    setBusy("propose");
+    try {
+      await api.agent.propose({
+        action: {
+          type: "enforce_blocklist",
+          scope: "lab",
+          reversible: true,
+          payload: { domain, reason: "administrator_proposal" },
+          confidence: 1,
+          reasoning: `Administrator proposed adding ${domain} to the blocklist.`,
+        },
+      });
+      setNewDomain("");
+      pushToast(`${domain} is queued for approval. It is not blocked yet.`, "info");
+      await loadBlocked();
+    } catch (e) {
+      pushToast(e instanceof Error ? e.message : "Could not queue the proposal.", "error");
+    } finally {
+      setBusy(null);
+    }
+  };
 
   useEffect(() => {
     void loadBlocked();
@@ -187,7 +230,7 @@ export function AdminPolicyPanel() {
         </div>
       </Section>
 
-      <Section title="Blocklist" hint="Domains students cannot visit. New domains are added through the URL checker in Monitoring, which queues them for approval.">
+      <Section title="Blocklist" hint="Domains on the shared list. A signed-in PC checks browser history against it and acts after a visit; this does not block the network. Every addition needs approval.">
         <div className={`${ADMIN_PANEL_CLASS} p-4`} style={ADMIN_PANEL_STYLE}>
           {blocked.length === 0 ? (
             <p className="text-[#4a6080]" style={{ fontFamily: MONO, fontSize: "11px" }}>The blocklist is empty.</p>
@@ -209,6 +252,34 @@ export function AdminPolicyPanel() {
                 </span>
               ))}
             </div>
+          )}
+          <div className="mt-3 flex gap-2">
+            <input
+              value={newDomain}
+              onChange={(e) => setNewDomain(e.target.value)}
+              placeholder="domain to propose"
+              aria-label="Domain to propose for the blocklist"
+              className="rounded-sm border px-2 py-1.5 w-64"
+              style={inputStyle}
+            />
+            <button
+              type="button"
+              disabled={busy === "propose" || !newDomain.trim()}
+              onClick={() => void proposeDomain()}
+              className="rounded-sm border px-3 py-1.5 text-[#c5d5ea] disabled:opacity-40"
+              style={{ borderColor: "#2a3a55", fontFamily: MONO, fontSize: "11px" }}
+            >
+              Propose block
+            </button>
+          </div>
+          {proposals.length > 0 && (
+            <ul className="mt-3 space-y-1">
+              {proposals.map((p) => (
+                <li key={p.id} className="text-[#8fa6c4]" style={{ fontFamily: MONO, fontSize: "10px" }}>
+                  {p.domain}: {p.state}
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       </Section>

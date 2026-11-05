@@ -48,3 +48,10 @@ export function visibleQueueRows<T extends { requesterId?: unknown }>(viewer: Re
 export function mayMergeLocalAttendance(viewer: RecordViewer, cloudAnswered: boolean): boolean {
   return viewer.role === "admin" || (viewer.role === "professor" && cloudAnswered);
 }
+
+/** Classes cached on this PC, which may hold an administrator's whole listing: only what the cloud would show this person. */
+export function visibleCachedClasses<T extends { professorEmail?: unknown; comlabId?: unknown }>(viewer: RecordViewer, rows: T[], stationLab: string): T[] {
+  if (viewer.role === "admin") return rows;
+  if (viewer.role === "professor") return rows.filter((r) => same(r.professorEmail, viewer.userId));
+  return rows.filter((r) => r.comlabId === stationLab);
+}

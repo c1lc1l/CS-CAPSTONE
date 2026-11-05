@@ -84,7 +84,7 @@ def _authorize(event, op, op_roles, now=None):
     keys = [k.strip() for k in RUNA_API_KEY.split(",") if k.strip()]
     if not keys:
         if ALLOW_UNAUTHENTICATED:  # local experiments only
-            return {"role": h.get("x-runa-role", "admin").strip().lower(), "user": h.get("x-runa-user", "").strip().lower(), "name": ""}, None
+            return {"role": h.get("x-runa-role", "admin").strip().lower(), "user": h.get("x-runa-user", "").strip().lower(), "name": "", "claims": {}}, None
         return None, (500, "server_not_configured")
     supplied = h.get("x-runa-key", "").encode("utf-8")
     # Every key is compared, so the time taken does not reveal which one matched.
@@ -97,9 +97,9 @@ def _authorize(event, op, op_roles, now=None):
         claims, why = _verify_token(token, RUNA_TOKEN_SECRET, now if now is not None else time.time())
         if claims is None:
             return None, (401, "session_expired" if why == "expired" else "unauthorized")
-        ctx = {"role": claims["role"], "user": claims["sub"].strip().lower(), "name": str(claims.get("name") or "")}
+        ctx = {"role": claims["role"], "user": claims["sub"].strip().lower(), "name": str(claims.get("name") or ""), "claims": claims}
     else:
-        ctx = {"role": "system", "user": "", "name": ""}
+        ctx = {"role": "system", "user": "", "name": "", "claims": {}}
     allowed = op_roles.get(op)
     if allowed is None:
         return None, (400, "unsupported_op")
@@ -433,4 +433,6 @@ def lambda_handler(event, _context):
             return _resp(400, {"ok": False, "error": "unsupported_op"})
         return _resp(200, result)
     except Exception as e:
-        return _resp(500, {"ok": False, "error": str(e)})
+        # The detail goes to the log, not the caller: it can name tables, columns and the database host.
+        print(f"[{op if 'op' in locals() else 'request'}] failed: {e}")
+        return _resp(500, {"ok": False, "error": "server_error"})

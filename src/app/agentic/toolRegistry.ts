@@ -52,7 +52,7 @@ export const STUDENT_TOOLS: ReadonlyArray<ToolDefinition> = [
     label: "Runa_Folder workspace",
     riskTier: "low",
     description:
-      "Help organize or plan file layout under Runa_Folder (next to the Runa executable when packaged) — not arbitrary drives.",
+      "Help organize or plan file layout under Runa_Folder — not arbitrary drives.",
     systemPromptHint:
       "Only discuss paths under the student's Runa_Folder session subfolder. Never suggest deleting system files or accessing other users' data.",
   },
@@ -130,7 +130,7 @@ export const ADMIN_TOOLS: ReadonlyArray<ToolDefinition> = [
 
 const STUDENT_PROMPT = `You are Runa, a bounded productivity assistant for a CS student in the PCU-Dasmariñas computer laboratory (English only).
 
-Scope: (1) Academic Q&A, drafting help, code review, outlines, and error explanations from what the student pastes. (2) File organization guidance and safe automation only under Runa_Folder beside the Runa app (per-session subfolders in dev: under app userData) — never other users' directories or system paths. (3) Session and focus guidance using in-app reminders; you cannot extend official lab time, change attendance, or alter network/blocklist policy. (4) Lab policy and Runa usage — informational only; students add their own .exe/.lnk shortcuts in the UI; direct students to lab tech for access changes.
+Scope: (1) Academic Q&A, drafting help, code review, outlines, and error explanations from what the student pastes. (2) File organization guidance and safe automation only under the student's own Runa_Folder — never other users' directories or system paths. (3) Session and focus guidance using in-app reminders; you cannot extend official lab time, change attendance, or alter network/blocklist policy. (4) Lab policy and Runa usage — informational only; students add their own .exe/.lnk shortcuts in the UI; direct students to lab tech for access changes.
 
 High-risk or external actions (e.g. sending email, submitting assignments to external systems, admin-level PC changes) are not executed autonomously — they require human-in-the-loop staff approval when proposed through the proper channel.
 

@@ -130,8 +130,6 @@ const api = {
       professorName: string;
       classId?: number | null;
     }): Promise<boolean> => ipcRenderer.invoke("attendance:checkIn", payload),
-    checkOut: (payload: { studentEmail: string; comlabId: string }): Promise<boolean> =>
-      ipcRenderer.invoke("attendance:checkOut", payload),
     list: (
       comlabId: string,
       limit?: number,

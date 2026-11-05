@@ -5,7 +5,7 @@
  *
  *   npm run build:electron && npm run test:electron
  *
- * This is not a packaged test: the portable wrapper is checked in the release smoke test.
+ * This is not a packaged test: the installed package is checked by scripts/validate_packaged.mjs.
  */
 
 import assert from "node:assert/strict";

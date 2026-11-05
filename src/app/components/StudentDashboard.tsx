@@ -224,14 +224,7 @@ export function StudentDashboard() {
   };
 
   const handleLogout = async () => {
-    if (studentId) {
-      try {
-        await api.attendance.checkOut({ studentEmail: studentId, comlabId: labComlabId });
-      } catch {
-        /* best-effort; checkOut itself never throws, but guard regardless */
-      }
-    }
-    await api.session.clear();
+    await api.session.clear(); // ends the attendance session too
     navigate("/");
   };
 

@@ -25,7 +25,7 @@ import {
 } from "../../agentic/approvalQueue";
 import { RiskBadge } from "./RiskBadge";
 import { useNotificationContext } from "../../providers/NotificationProvider";
-import { isPageHidden } from "../../lib/visibility";
+import { pollWhileVisible } from "../../lib/visibility";
 
 const MONO = "'Share Tech Mono', monospace";
 const GROTESK = "'Exo 2', sans-serif";
@@ -65,8 +65,8 @@ export function ApprovalsQueue({ currentAdminId, onChange }: ApprovalsQueueProps
 
   useEffect(() => {
     refresh();
-    const t = setInterval(() => { if (!isPageHidden()) void refresh(); }, 10_000);
-    return () => clearInterval(t);
+    const t = pollWhileVisible(refresh, 15_000);
+    return () => t();
   }, [refresh]);
 
   const onApprove = async (req: ApprovalRequest) => {

@@ -49,6 +49,27 @@ const CHANNELS = [
 
   const result = { aliceOwn };
   result.noSession = await sweep();
+
+  // Attendance needs a signed-in student; the window cannot name someone else or read a token.
+  const rowsBefore = ctx.store().get("attendanceSessions").length;
+  result.attendance = { refusedWithoutSession: (await ctx.call("attendance:checkIn", { studentEmail: ALICE, comlabId: "08" })).value };
+  result.attendance.nothingStored = ctx.store().get("attendanceSessions").length === rowsBefore;
+  await ctx.signInStudent(BOB);
+  const sessionSeen = (await ctx.call("session:get")).value;
+  result.attendance.pageSeesNoToken = !!sessionSeen?.userId && !("token" in sessionSeen);
+  ctx.cloud.online = false;
+  await ctx.call("attendance:checkIn", { studentEmail: ALICE, comlabId: "09", classId: 99 });
+  ctx.cloud.online = true;
+  const mine = ctx.store().get("attendanceSessions").at(-1);
+  result.attendance.storedForTheSession = mine.studentEmail === BOB;
+  result.attendance.keptItsToken = mine.token === ctx.store().get("session").token;
+  await ctx.call("session:clear");
+  await sleep(200);
+  await ctx.signInAdmin("it.admin@pcu.edu.ph");
+  const listed = (await ctx.call("attendance:list", "08", 300)).value ?? [];
+  result.attendance.listingHidesTokens = listed.length > 0 && listed.every((r) => !("token" in r));
+  await ctx.call("session:clear");
+  await sleep(200);
   result.afterLogoutStoreStillHoldsAlice = JSON.stringify(ctx.store().get("auditLog")).includes("alice");
 
   // A session that expired but has not yet been ended by the watchdog.
@@ -85,6 +106,7 @@ const CHANNELS = [
     verify: summarize(await ctx.call("audit:verify-integrity")),
   };
   ctx.cloud.online = false;
+  await new Promise((r) => setTimeout(r, 3_100)); // past the few seconds a read may be reused
   result.professor.offline = summarize(await ctx.call("attendance:list", "08", 300, { classId: 1 }));
   ctx.cloud.online = true;
   await ctx.call("session:clear");

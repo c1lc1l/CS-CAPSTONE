@@ -13,7 +13,7 @@ import {
   type MeetingWindow,
   type StudentMeetingStatus,
 } from "../attendance/attendanceStatus";
-import { isPageHidden } from "../lib/visibility";
+import { pollWhileVisible } from "../lib/visibility";
 
 /** A class row as the pure attendance logic needs it. */
 export function scheduleOf(cls: ElectronClassRow): ClassSchedule {
@@ -111,8 +111,8 @@ export function useClassAttendance(cls: ElectronClassRow | null): ClassAttendanc
     if (classId === null) return;
     setLoading(true);
     void refresh();
-    const t = setInterval(() => { if (!isPageHidden()) void refresh(); }, POLL_MS);
-    return () => clearInterval(t);
+    const t = pollWhileVisible(refresh, POLL_MS);
+    return () => t();
   }, [classId, refresh]);
 
   const rows = useMemo(() => {

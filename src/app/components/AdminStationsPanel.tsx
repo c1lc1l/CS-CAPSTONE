@@ -4,7 +4,7 @@ import { useNotificationContext } from "../providers/NotificationProvider";
 import { COMLAB_DEFINITIONS } from "../data/comlabs";
 import type { ElectronStationRecord } from "../../types/electron";
 import { ADMIN_FONT_MONO, ADMIN_FONT_SANS, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "./admin/adminUiTokens";
-import { isPageHidden } from "../lib/visibility";
+import { pollWhileVisible } from "../lib/visibility";
 import { stationConnectivity } from "../lib/labStatus";
 import { errorText } from "../lib/ipcError";
 
@@ -50,8 +50,8 @@ export function AdminStationsPanel() {
   useEffect(() => {
     void api.station.self().then(setSelf).catch(() => setSelf(""));
     void load();
-    const t = setInterval(() => { if (!isPageHidden()) void load(); }, 30_000);
-    return () => clearInterval(t);
+    const t = pollWhileVisible(load, 30_000);
+    return () => t();
   }, [api, load]);
 
   const draftFor = (s: ElectronStationRecord): Draft =>
@@ -163,8 +163,9 @@ export function AdminStationsPanel() {
           )}
           {problems.swapped.map((s) => (
             <p key={s.hostname} className="text-[#e8a83a]" style={{ fontFamily: MONO, fontSize: "11px" }}>
-              {s.hostname}: the machine&apos;s hardware identity changed on {new Date(s.guidChangedAt).toLocaleDateString("en-GB")}. The
-              PC may have been cloned, re-imaged or swapped. Check that the label above still matches the unit on the desk.
+              {s.hostname}: a machine with a different hardware identity used this name on {new Date(s.guidChangedAt).toLocaleDateString("en-GB")}. It
+              may be a clone, a re-image or a swap. An assigned station stays with its original machine and refuses student sign-in from the
+              other one; if the hardware really changed, Release it and assign it again.
             </p>
           ))}
           {problems.duplicates.map(([key, hosts]) => (
@@ -239,6 +240,11 @@ export function AdminStationsPanel() {
                       <span className="ml-2" style={{ color: online ? "#4ac77e" : conn === "pending_sync" ? "#e8a83a" : "#4a6080", fontSize: "9px" }}>
                         {conn === "pending_sync" ? "pending sync" : conn}
                       </span>
+                      {assigned && (
+                        <span className="block" style={{ color: s.policyCurrent ? "#4ac77e" : "#4a6080", fontSize: "9px" }}>
+                          {s.policyCurrent ? "blocklist received" : "blocklist not confirmed"}
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-2.5 text-[#8fa6c4]">{conn === "pending_sync" ? "not confirmed" : ago(s.lastSeenAt, now)}</td>
                     <td className="px-4 py-2.5">

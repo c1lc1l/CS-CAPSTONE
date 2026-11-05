@@ -23,6 +23,7 @@ export const MIGRATIONS: ReadonlyArray<MigrationInfo> = [
   { number: 9, file: "009_identity_and_flows.sql", purpose: "Accounts and roles, per-person consent, visitor codes, attendance corrections, class calendar, remote PC settings" },
   { number: 10, file: "010_security_rls.sql", purpose: "Locks every table so only the Lambdas can reach it" },
   { number: 11, file: "011_class_codes.sql", purpose: "Per-class sign-in codes and failed sign-in tracking" },
+  { number: 12, file: "012_attendance_idempotency_station_truth.sql", purpose: "Retry-safe attendance and audit writes; station rows that show only what a PC reported" },
 ];
 
 export const BUNDLE_FILE = "aws/supabase/ALL_MIGRATIONS.sql";

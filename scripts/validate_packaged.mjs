@@ -1,7 +1,9 @@
 /**
- * Validates a built release candidate on a development PC, with the real packaged exe and no cloud.
+ * Validates a build on a development PC with no cloud at all, through the app's real preload API. The
+ * release refuses the switches this needs, so it runs on the test build: the same code, built beside it
+ * (scripts/build_release.mjs). The release itself is checked by validate_production.mjs.
  *
- *   node --no-warnings scripts/validate_packaged.mjs "release/rc/<exe>"
+ *   node --no-warnings scripts/validate_packaged.mjs "release/harness-<version>/win-unpacked/PCU Lab Portal.exe"
  *
  * Isolation, all of it checked before any test data is written:
  *  - a local proxy refuses and records every outbound attempt, so nothing reaches AWS or Supabase;
@@ -23,9 +25,11 @@ import { DatabaseSync } from "node:sqlite";
 
 const require = createRequire(import.meta.url);
 const { sealRow } = require(path.resolve("dist-electron/electron/auditChain.js"));
+import { mainProcesses } from "./packaged_driver.mjs";
 
 const exe = path.resolve(process.argv[2] ?? "");
-if (!existsSync(exe)) throw new Error("usage: validate_packaged.mjs <path to the release candidate exe>");
+if (!existsSync(exe)) throw new Error("usage: validate_packaged.mjs <path to the test build's exe>");
+const appDir = path.dirname(exe);
 
 const work = mkdtempSync(path.join(os.tmpdir(), "runa-rc-"));
 const userData = path.join(work, "userData");
@@ -126,7 +130,7 @@ function chain(n, actor = (i) => (i % 2 ? "alice@test.invalid" : "bob@test.inval
   return rows;
 }
 const queueRow = (id, requesterId, status = "pending") => ({ id, createdAt: Date.now(), requesterId, requesterRole: "student", action: { type: "lock_cluster", payload: {}, confidence: 0.9 }, riskTier: "high", status, comments: [] });
-const attendanceRow = (email, classId) => ({ id: `${email}-${classId}`, studentEmail: email, comlabId: "08", workstationLabel: "PC-01", classId, timeIn: new Date().toISOString(), timeOut: null });
+const attendanceRow = (email, classId) => ({ id: `${email}-${classId}`, studentEmail: email, comlabId: "08", workstationLabel: "PC-01", classId, timeIn: new Date().toISOString(), timeOut: null, synced: true });
 
 /** Name and size of every file in the running app's unpacked folder. */
 function snapshot(dir) {
@@ -178,11 +182,6 @@ async function main() {
   const stored = await until(() => existsSync(config), 30_000);
   check("isolation", "all app data is in the throwaway folder", stored);
   if (!stored) return;
-  const procs = running();
-  const app = procs.find((p) => p.name === "PCU Lab Portal.exe" && /\\app\\/.test(p.file ?? ""));
-  check("isolation", "the app runs from a private unpack folder", /\.tmp\\app\\/.test(app?.file ?? ""), app?.file);
-  if (!app) return;
-  const appDir = path.dirname(app.file);
   const version = (await api("app.version()")).value ?? (await evaluate("window.electronAPI.app?.getVersion?.()"));
   console.log(`  app version: ${version}`);
 
@@ -193,6 +192,8 @@ async function main() {
   }, 60_000, 500);
   check("sidecar", "the packaged sidecar started and answers", !!health);
   check("sidecar", "both models report loaded", health?.models?.url?.loaded === true && health?.models?.behavioral?.loaded === true);
+  const built = JSON.parse(readFileSync(path.join(appDir, "resources", "python-service", "service", "BUILD_INFO.json"), "utf8"));
+  check("sidecar", "the running sidecar names the packaged build", health?.build?.sourceFingerprint === built.sourceFingerprint, built.sourceFingerprint.slice(0, 12));
   const bound = globalThis.visitBound;
   const hit = (await api(`python.call("/enforcement/chrome-policy-check", { blockedDomains: ["gate.example"], sinceMs: ${bound} }, { method: "POST", timeoutMs: 8000 })`)).value?.data;
   check("sidecar", "session bound: only the visit after sinceMs is reported", hit?.violations?.length === 1 && hit.violations[0].url.endsWith("/new"), JSON.stringify(hit?.violations?.map((v) => v.url)));
@@ -304,34 +305,27 @@ async function main() {
   check("second launch", "no file of the running app was removed or changed", afterFiles.hash === beforeFiles.hash, `${afterFiles.count} files`);
   check("second launch", "the primary still answers through its real API", (await api("audit.list(1)")).value !== undefined);
   check("second launch", "the minimized window came back", hidden === "hidden" && (await evaluate("document.visibilityState")) === "visible", `${hidden} -> visible`);
-  const mains = running().filter((p) => p.name === "PCU Lab Portal.exe" && !/--type=/.test(p.file ?? "") && p.parent !== app.pid && p.pid === app.pid);
-  check("second launch", "still one primary process", mains.length === 1);
+  check("second launch", "still one primary process", mainProcesses(appDir).length === 1);
 
-  // 300 ms apart, as fast double-clicks are. Launches within a few milliseconds of each other can crash
-  // the portable wrapper itself before it reaches the app (3 of 24, none of 60 at 150 ms or more).
-  const rapid = [];
-  for (let i = 0; i < 3; i++) {
-    rapid.push(launch());
-    await sleep(300);
-  }
+  // At the same instant: nothing sits in front of the app's own lock any more.
+  const rapid = [launch(), launch(), launch()];
   const rapidResults = await Promise.all(rapid.map((l) => l.done));
   await sleep(1500);
   const afterRapid = read();
-  check("second launch", "three rapid launches all exit cleanly", rapidResults.every((r) => r.code === 0), rapidResults.map((r) => `exit ${r.code}/${r.ms}ms`).join(", "));
-  check("second launch", "the session and attendance survive rapid launches", afterRapid.session?.userId === "gina@test.invalid" && afterRapid.attendanceSessions?.[0]?.timeOut === null);
-  check("second launch", "the running app's files survive rapid launches", snapshot(appDir).hash === beforeFiles.hash);
+  check("second launch", "three simultaneous launches all exit cleanly", rapidResults.every((r) => r.code === 0), rapidResults.map((r) => `exit ${r.code}/${r.ms}ms`).join(", "));
+  check("second launch", "the session and attendance survive simultaneous launches", afterRapid.session?.userId === "gina@test.invalid" && afterRapid.attendanceSessions?.[0]?.timeOut === null);
+  check("second launch", "the running app's files survive simultaneous launches", snapshot(appDir).hash === beforeFiles.hash);
 
   // ── real exit ──
   void api("window.close()").catch(() => {});
   const ended = await until(() => exitInfo, 30_000, 500);
   await sleep(1500);
   const finalCfg = read();
-  check("exit", "closing the app ends the process", ended?.code === 0, `wrapper exit ${ended?.code}`);
+  check("exit", "closing the app ends the process", ended?.code === 0, `exit ${ended?.code}`);
   check("exit", "a real exit signs out", finalCfg.session === null);
   check("exit", "a real exit closes attendance", !!finalCfg.attendanceSessions?.[0]?.timeOut);
   check("exit", "a real exit writes the logout row", (finalCfg.auditLog ?? []).some((r) => r.eventType === "logout"));
   check("exit", "the sidecar stopped with the app", !running().some((p) => p.name === "service.exe" && (p.file ?? "").startsWith(appDir)));
-  check("exit", "the wrapper removed its unpack folder", !existsSync(appDir));
 
   const log = existsSync(path.join(userData, "startup-timings.log")) ? readFileSync(path.join(userData, "startup-timings.log"), "utf8") : "";
   console.log(`\n  startup-timings.log (development PC, not a lab result):\n${log.trim().split("\n").map((l) => `    ${l}`).join("\n")}`);
@@ -345,7 +339,7 @@ try {
   check("harness", "the validation ran to completion", false, String(e?.message ?? e));
 }
 for (const p of (() => { try { return running(); } catch { return []; } })()) {
-  if ((p.file ?? "").includes(".tmp\\app\\")) {
+  if ((p.file ?? "").startsWith(appDir)) {
     try { execFileSync("taskkill", ["/PID", p.pid, "/T", "/F"], { stdio: "ignore" }); } catch { /* already gone */ }
   }
 }
@@ -357,7 +351,7 @@ console.log(`  every outbound attempt was refused at the local proxy: ${attempts
 const passed = results.filter((r) => r.ok).length;
 const failedCount = results.length - passed;
 console.log(`\n${passed} passed, ${failedCount} failed`);
-writeFileSync(path.join(path.dirname(exe), "packaged-validation.json"), JSON.stringify({ exe: path.basename(exe), at: new Date().toISOString(), passed, failed: failedCount, outboundAttempts: attempts.length, results }, null, 2));
+writeFileSync(path.join(path.dirname(appDir), "packaged-validation.json"), JSON.stringify({ exe: path.basename(exe), at: new Date().toISOString(), passed, failed: failedCount, outboundAttempts: attempts.length, results }, null, 2));
 await sleep(500);
 rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
 process.exit(failedCount > 0 ? 1 : 0);

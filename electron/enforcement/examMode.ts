@@ -89,7 +89,7 @@ export interface ExamModeController {
 
 export function createExamModeController(opts: ExamModeControllerOptions): ExamModeController {
   const now = opts.now ?? Date.now;
-  const pollMs = opts.pollMs ?? 15_000;
+  const pollMs = opts.pollMs ?? 20_000;
   // 100 ms keeps the window between a copy and the clear too short for a human paste.
   const tickMs = opts.tickMs ?? 100;
   const auditEveryMs = opts.auditEveryMs ?? 60_000;
@@ -97,7 +97,7 @@ export function createExamModeController(opts: ExamModeControllerOptions): ExamM
   let lastState: ExamState | null = null;
   let active = false;
   let tickTimer: ReturnType<typeof setInterval> | null = null;
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
 
   let pendingCount = 0;
@@ -217,19 +217,27 @@ export function createExamModeController(opts: ExamModeControllerOptions): ExamM
     if (now() - lastAuditAt >= auditEveryMs) flushBlocked();
   }
 
+  let refreshing = false;
   const refresh = async () => {
-    if (stopped) return;
+    if (stopped || refreshing) return;
+    refreshing = true;
     try {
       lastState = await opts.getState();
     } catch {
       // Keep the last known state; tick() still enforces its expiry.
+    } finally {
+      refreshing = false;
     }
     setActive(isExamActive(lastState, opts.getComlabId(), now()));
   };
 
   if (opts.autoStart !== false) {
     void refresh();
-    pollTimer = setInterval(() => void refresh(), pollMs);
+    // PCs signing in together would otherwise poll in step for the rest of the class.
+    pollTimer = setTimeout(() => {
+      void refresh();
+      if (!stopped) pollTimer = setInterval(() => void refresh(), pollMs);
+    }, Math.floor(Math.random() * pollMs));
   }
 
   return {
@@ -243,7 +251,7 @@ export function createExamModeController(opts: ExamModeControllerOptions): ExamM
         active = false;
       }
       stopped = true;
-      if (pollTimer) clearInterval(pollTimer);
+      if (pollTimer) clearTimeout(pollTimer);
       pollTimer = null;
     },
     refresh,

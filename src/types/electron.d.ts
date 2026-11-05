@@ -208,6 +208,8 @@ export interface ElectronStationRecord {
   assignedBy: string;
   assignedAt: number;
   lastSeenAt: number;
+  /** This PC has reported the blocklist version the cloud holds now. */
+  policyCurrent?: boolean;
   autoStart: boolean;
   kiosk: boolean;
   lockUntilSignIn: boolean;
@@ -282,7 +284,6 @@ export type ElectronProposeResult =
 interface ElectronSession {
   userId: string;
   role: ElectronRole;
-  token: string;
   expiresAt: number;
   displayName?: string;
 }
@@ -469,7 +470,6 @@ export interface ElectronAPI {
       professorName: string;
       classId?: number | null;
     }): Promise<boolean>;
-    checkOut(payload: { studentEmail: string; comlabId: string }): Promise<boolean>;
     list(
       comlabId: string,
       limit?: number,
@@ -509,8 +509,9 @@ export interface ElectronAPI {
   agent: {
     propose(args: {
       action: ElectronAgentAction;
-      requesterId: string;
-      requesterRole: ElectronRole;
+      /** Ignored by the main process, which uses whoever is signed in. */
+      requesterId?: string;
+      requesterRole?: ElectronRole;
       evidence?: ElectronApprovalEvidence;
     }): Promise<ElectronProposeResult>;
     /** Every request this person may see (pending and decided), from one cloud read. */

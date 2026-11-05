@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useElectron } from "../../ipc/useElectron";
 import type { ElectronApprovalRequest } from "../../../types/electron";
 import { ADMIN_FONT_MONO, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "../admin/adminUiTokens";
-import { isPageHidden } from "../../lib/visibility";
+import { pollWhileVisible } from "../../lib/visibility";
 
 const MONO = ADMIN_FONT_MONO;
 const STATUS: Record<ElectronApprovalRequest["status"], { label: string; color: string }> = {
@@ -33,10 +33,10 @@ export function MyRequests({ userId, refreshKey }: { userId: string; refreshKey?
       }
     };
     if (userId) void load();
-    const t = setInterval(() => { if (!isPageHidden()) void load(); }, 30_000);
+    const t = pollWhileVisible(load, 30_000);
     return () => {
       alive = false;
-      clearInterval(t);
+      t();
     };
   }, [api, userId, refreshKey]);
 

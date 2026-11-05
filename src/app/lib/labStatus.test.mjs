@@ -148,3 +148,14 @@ test("the monitoring grid does not show a just-assigned, never-confirmed PC as p
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
+
+// A proposed block is reported only as far as it has really got.
+{
+  const { blockProposalState } = await import("./labStatus.ts");
+  const req = (status) => ({ status, action: { payload: { domain: "harmless-test.example" } } });
+  const pcs = [{ assignedAt: 1, policyCurrent: true }, { assignedAt: 1, policyCurrent: false }, { assignedAt: 0, policyCurrent: true }];
+  assert.equal(blockProposalState(req("pending"), [], pcs), "Awaiting approval");
+  assert.equal(blockProposalState(req("rejected"), [], pcs), "Rejected");
+  assert.match(blockProposalState(req("approved"), [], pcs), /not on the blocklist/);
+  assert.equal(blockProposalState(req("approved"), ["harmless-test.example"], pcs), "Saved to the cloud; received by 1 of 2 assigned PCs");
+}

@@ -5,7 +5,7 @@ import { useNotificationContext } from "../../providers/NotificationProvider";
 import { getComlab } from "../../data/comlabs";
 import type { ElectronExamReport, ElectronExamState } from "../../../types/electron";
 import { ADMIN_FONT_MONO, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "../admin/adminUiTokens";
-import { isPageHidden } from "../../lib/visibility";
+import { pollWhileVisible } from "../../lib/visibility";
 
 const MONO = ADMIN_FONT_MONO;
 const DURATIONS = [30, 60, 90, 120, 180, 240];
@@ -47,8 +47,8 @@ export function ExamModeControl({ comlabId, classId }: { comlabId: string; class
     setState(null);
     setConfirming(false);
     void load();
-    const t = setInterval(() => { if (!isPageHidden()) void load(); }, 15_000);
-    return () => clearInterval(t);
+    const t = pollWhileVisible(load, 15_000);
+    return () => t();
   }, [load]);
 
   useEffect(() => {
@@ -237,10 +237,10 @@ export function ExamModeBadge({ comlabId }: { comlabId: string }) {
     };
     setOn(false);
     void load();
-    const t = setInterval(() => { if (!isPageHidden()) void load(); }, 15_000);
+    const t = pollWhileVisible(load, 15_000);
     return () => {
       alive = false;
-      clearInterval(t);
+      t();
     };
   }, [api, comlabId]);
 

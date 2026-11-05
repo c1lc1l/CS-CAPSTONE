@@ -60,12 +60,15 @@ import { evidenceForAudit } from "./auditPrivacy";
 import { persistBlockedDomain } from "./blocklistPersist";
 import { createStartupTimer } from "./startupTimings";
 import { focusExistingWindow } from "./singleInstance";
+import { HARNESS_SWITCHES, refusedLaunchArgs } from "./launchGuard";
+import { READ_OPS, createCloudScheduler } from "./cloudScheduler";
 import {
   mayMergeLocalAttendance,
   NOT_PERMITTED,
   recordViewer,
   SIGN_IN_REQUIRED,
   visibleAuditRows,
+  visibleCachedClasses,
   visibleQueueRows,
   type RecordRole,
   type RecordViewer,
@@ -81,27 +84,33 @@ import {
   type RegExec,
 } from "./enforcement/clipboardHistory";
 
-// The very first thing Runa does. A second launch shares this PC's store with the running app, so it
-// must leave before it touches anything: app.quit() would fire before-quit, whose cleanup signs out the
-// student still using the first window and closes their attendance. app.exit() skips that, and before
-// the app is ready it ends the process at once (electron/integration/realElectron.test.mjs).
-const isPrimaryInstance = app.requestSingleInstanceLock();
+/** Set only in the separate test build (scripts/build_release.mjs), inside the integrity-checked app.asar. */
+const TEST_HARNESS: boolean = (() => {
+  try {
+    return JSON.parse(fsSync.readFileSync(path.join(app.getAppPath(), "package.json"), "utf8")).runaTestHarness === true;
+  } catch {
+    return false;
+  }
+})();
+
+// The very first thing Runa does. A packaged build takes no switches: Chromium opens a debugging port
+// after this file runs, so leaving here means nothing ever listens (see launchGuard.ts).
+const refusedArgs = app.isPackaged
+  ? refusedLaunchArgs([...process.argv.slice(1), ...process.execArgv], TEST_HARNESS ? HARNESS_SWITCHES : [], (s) => app.commandLine.hasSwitch(s))
+  : [];
+if (refusedArgs.length > 0) app.exit(1);
+
+// A second launch shares this PC's store with the running app, so it must leave before it touches
+// anything: app.quit() would fire before-quit, whose cleanup signs out the student still using the first
+// window and closes their attendance. app.exit() skips that, and before the app is ready it ends the
+// process at once (electron/integration/realElectron.test.mjs).
+const isPrimaryInstance = refusedArgs.length === 0 && app.requestSingleInstanceLock();
 if (!isPrimaryInstance) app.exit(0);
 
+/** A packaged build reads no .env: a file beside the exe must not be able to change what it trusts. */
 function loadRootEnvFile(): void {
-  const candidates = [
-    // Portable builds unpack to a temp folder, so the folder the user launched the exe from
-    // (PORTABLE_EXECUTABLE_DIR) is where their .env actually is.
-    ...(process.env.PORTABLE_EXECUTABLE_DIR ? [path.join(process.env.PORTABLE_EXECUTABLE_DIR, ".env")] : []),
-    // Installed or unpacked builds: .env beside the running executable
-    path.join(path.dirname(process.execPath), ".env"),
-    // Packaged resources fallback
-    path.join(process.resourcesPath, ".env"),
-    // Dev-mode and workspace fallbacks
-    path.join(process.cwd(), ".env"),
-    path.join(app.getAppPath(), ".env"),
-    path.join(path.dirname(app.getAppPath()), ".env"),
-  ];
+  if (app.isPackaged) return;
+  const candidates = [path.join(process.cwd(), ".env"), path.join(app.getAppPath(), ".env"), path.join(path.dirname(app.getAppPath()), ".env")];
   const envPath = candidates.find((p) => fsSync.existsSync(p));
   if (!envPath) return;
   try {
@@ -127,7 +136,7 @@ loadRootEnvFile();
 
 /**
  * Settings built into the app (runa.config.json, packed at build time), so a PC needs no .env.
- * A real environment variable or a .env file beside the exe still wins.
+ * A real environment variable still wins; it grants nothing, since the Lambdas decide what a key may do.
  */
 function loadPackagedConfig(): void {
   const candidates = [path.join(app.getAppPath(), "runa.config.json"), path.join(process.resourcesPath, "runa.config.json")];
@@ -342,6 +351,8 @@ interface AttendanceSessionRow {
   timeOut: string | null;
   lastSeenAt: string | null;
   synced: boolean;
+  /** The session this row was recorded under: the cloud accepts a replay only with it. Dropped once the row is settled. */
+  token?: string;
 }
 
 interface ClassRow {
@@ -371,7 +382,8 @@ interface RosterRow {
 // ─────────────────────────────────────────────
 //  Constants
 // ─────────────────────────────────────────────
-const IS_DEV = process.env.NODE_ENV === "development";
+// Never true in a packaged build: it loads the window from localhost and opens DevTools.
+const IS_DEV = !app.isPackaged && process.env.NODE_ENV === "development";
 /** Port of the local Python sidecar: 5001 unless something else holds it (chosen at start-up). */
 let pythonPort = Number(process.env.FLASK_PORT) || 5001;
 const VITE_DEV_SERVER_URL = "http://localhost:5173";
@@ -393,8 +405,8 @@ async function timeSidecarReady(): Promise<void> {
     try {
       const res = await fetch(`${pythonBaseUrl()}/health`, { headers: sidecarHeaders(), signal: AbortSignal.timeout(2_000) });
       if (res.ok) {
-        const h = (await res.json()) as { models?: { url?: { loaded?: boolean }; behavioral?: { loaded?: boolean } } };
-        startupMark("sidecar_ready", `url_model=${h.models?.url?.loaded === true} behavioral_model=${h.models?.behavioral?.loaded === true}`);
+        const h = (await res.json()) as { models?: { url?: { loaded?: boolean }; behavioral?: { loaded?: boolean } }; build?: { sourceFingerprint?: string } };
+        startupMark("sidecar_ready", `url_model=${h.models?.url?.loaded === true} behavioral_model=${h.models?.behavioral?.loaded === true} build=${String(h.build?.sourceFingerprint ?? "unknown").slice(0, 12)}`);
         return;
       }
     } catch {
@@ -534,12 +546,16 @@ function migrateLabShortcuts(): void {
 const AUDIT_LIMIT = 500;
 const QUEUE_LIMIT = 100;
 const CONFIDENCE_THRESHOLD = 0.7;
-const CLOUD_ENDPOINTS = {
-  // Demo cloud migration: set your deployed Lambda Function URLs here.
-  approvals: "https://xvmsr6zgkb7p44xjv6frcktxoi0yunah.lambda-url.ap-southeast-1.on.aws/",
-  audit: "https://zypg5u4vstffgujnvbp4yxtaly0hoill.lambda-url.ap-southeast-1.on.aws/",
-  policy: "https://ayjccryrs24b7ckhiol3b7mrlm0xobcp.lambda-url.ap-southeast-1.on.aws/",
-} as const;
+// The test build alone may be pointed at a local stand-in for the cloud.
+const TEST_CLOUD = TEST_HARNESS ? (process.env.RUNA_TEST_CLOUD ?? "").replace(/\/+$/, "") : "";
+const CLOUD_ENDPOINTS = TEST_CLOUD
+  ? { approvals: `${TEST_CLOUD}/approvals`, audit: `${TEST_CLOUD}/audit`, policy: `${TEST_CLOUD}/policy` }
+  : {
+      // Demo cloud migration: set your deployed Lambda Function URLs here.
+      approvals: "https://xvmsr6zgkb7p44xjv6frcktxoi0yunah.lambda-url.ap-southeast-1.on.aws/",
+      audit: "https://zypg5u4vstffgujnvbp4yxtaly0hoill.lambda-url.ap-southeast-1.on.aws/",
+      policy: "https://ayjccryrs24b7ckhiol3b7mrlm0xobcp.lambda-url.ap-southeast-1.on.aws/",
+    };
 
 const CLOUD_TIMEOUT_MS = 15_000;
 
@@ -582,11 +598,34 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-async function cloudCall<T>(
+const cloudTraffic = createCloudScheduler();
+
+/**
+ * Every cloud request. Reads are shared, limited and held back while the cloud is out of capacity
+ * (cloudScheduler.ts) and get one retry on a 429. Everything else is sent at once with the full retries,
+ * so sign-ins and attendance never wait behind a dashboard.
+ */
+function cloudCall<T>(
   url: string,
   body: Record<string, unknown>,
   method: "POST" | "GET" = "POST",
   opts: { anonymous?: boolean; token?: string | null } = {},
+): Promise<T> {
+  if (!READ_OPS.has(String(body.op))) {
+    cloudTraffic.wrote();
+    return cloudSend<T>(url, body, method, opts, THROTTLE_RETRIES);
+  }
+  if (cloudTraffic.coolingDown()) return Promise.reject(new Error("server_busy"));
+  const who = opts.anonymous ? "" : (opts.token ?? store.get("session")?.token ?? "");
+  return cloudTraffic.read<T>(`${url}\0${who}\0${JSON.stringify(body)}`, () => cloudSend<T>(url, body, method, opts, 1));
+}
+
+async function cloudSend<T>(
+  url: string,
+  body: Record<string, unknown>,
+  method: "POST" | "GET",
+  opts: { anonymous?: boolean; token?: string | null },
+  retries: number,
 ): Promise<T> {
   if (!url || url.includes("REPLACE_")) {
     throw new Error("Cloud endpoint URL is not configured in electron/main.ts.");
@@ -626,12 +665,14 @@ async function cloudCall<T>(
     startupMark("cloud_first_answer", `status=${res.status}`);
     // Lambda is out of concurrent executions: the request never ran, so it is safe to send again.
     if (isThrottled(res.status)) {
-      if (attempt < THROTTLE_RETRIES) {
+      if (attempt < retries) {
         await new Promise((r) => setTimeout(r, retryDelayMs(attempt)));
         continue;
       }
+      cloudTraffic.throttled();
       throw new Error("server_busy");
     }
+    cloudTraffic.answered();
     let parsed: unknown = {};
     if (text) {
       try {
@@ -653,24 +694,9 @@ async function cloudCall<T>(
   }
 }
 
-async function attendanceCheckOutCloud(
-  studentEmail: string,
-  comlabId: string,
-  anonymous = false,
-  session?: { timeIn: string; timeOut: string | null },
-): Promise<void> {
-  const data = await cloudCall<{ ok?: boolean; error?: string }>(
-    CLOUD_ENDPOINTS.audit,
-    {
-      op: "attendance_check_out",
-      studentEmail,
-      comlabId,
-      // A replay names its own session and when the student really left (see the Lambda).
-      ...(session ? { timeIn: session.timeIn, timeOut: session.timeOut ?? undefined } : {}),
-    },
-    "POST",
-    { anonymous },
-  );
+/** Closes the signed-in student's session in the cloud. The session decides whose and where. */
+async function attendanceCheckOutCloud(): Promise<void> {
+  const data = await cloudCall<{ ok?: boolean; error?: string }>(CLOUD_ENDPOINTS.audit, { op: "attendance_check_out" });
   if (data && "ok" in data && data.ok === false) {
     throw new Error(data.error ?? "attendance_check_out failed");
   }
@@ -717,6 +743,11 @@ function setLocalAttendance(rows: AttendanceSessionRow[]): void {
   store.set("attendanceSessions", rows.slice(-ATTENDANCE_LIMIT));
 }
 
+/** The cloud has this row. The token is kept only while the session is open, for a later check-out. */
+function settleAttendance(id: string): void {
+  setLocalAttendance(getLocalAttendance().map((r) => (r.id === id ? { ...r, synced: true, token: r.timeOut ? undefined : r.token } : r)));
+}
+
 function attendanceDedupeKey(row: { studentEmail?: string; comlabId?: string; timeIn?: string | null }): string {
   return `${row.studentEmail ?? ""}\0${row.comlabId ?? ""}\0${row.timeIn ?? ""}`;
 }
@@ -742,37 +773,50 @@ function closeLocalOpenAttendanceSession(studentEmail: string, comlabId: string)
   return matchedId;
 }
 
+let attendanceFlushBusy = false;
+
 /**
- * Best-effort push of session records recorded while offline. Stops at the
- * first failure in a pass (cloud is likely still down) rather than retrying
- * every row — the next opportunistic call picks up where this left off.
+ * Best-effort push of session records recorded while offline. Stops at the first failure in a pass
+ * (the cloud is likely still down) rather than retrying every row. Each row goes up under the session
+ * it was recorded in, which may be long over: the cloud checks that token and holds the row to it, so
+ * the shared key alone cannot write attendance. A row the cloud refuses for good is kept here and logged.
  */
 async function flushPendingAttendance(): Promise<void> {
-  const pending = getLocalAttendance()
-    .filter((r) => !r.synced)
-    .sort((a, b) => a.timeIn.localeCompare(b.timeIn));
-  // Replayed as the machine, not as whoever is signed in now: a queued row usually belongs to an
-  // earlier student, and a student's own session may only write that student's attendance.
-  for (const row of pending) {
-    try {
-      await cloudCall(CLOUD_ENDPOINTS.audit, {
-        op: "attendance_check_in",
-        studentEmail: row.studentEmail,
-        comlabId: row.comlabId,
-        comlabLabel: row.comlabLabel,
-        workstationLabel: row.workstationLabel,
-        professorName: row.professorName,
-        classId: row.classId ?? null,
-        timeIn: row.timeIn,
-      }, "POST", { anonymous: true });
-      if (row.timeOut) {
-        await attendanceCheckOutCloud(row.studentEmail, row.comlabId, true, { timeIn: row.timeIn, timeOut: row.timeOut });
+  if (attendanceFlushBusy) return;
+  attendanceFlushBusy = true;
+  try {
+    const pending = getLocalAttendance()
+      .filter((r) => !r.synced)
+      .sort((a, b) => a.timeIn.localeCompare(b.timeIn));
+    for (const row of pending) {
+      try {
+        if (!row.token) throw new Error("forbidden"); // written by a build that did not keep the session
+        await cloudCall(CLOUD_ENDPOINTS.audit, {
+          op: "attendance_replay",
+          token: row.token,
+          row: { opId: String(row.id), studentEmail: row.studentEmail, comlabId: row.comlabId, classId: row.classId ?? null, timeIn: row.timeIn, timeOut: row.timeOut },
+        }, "POST", { anonymous: true });
+        settleAttendance(row.id);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (!isPermanentRefusal(msg)) {
+          console.warn("[main] flushPendingAttendance: still offline, will retry later:", e);
+          break;
+        }
+        setLocalAttendance(getLocalAttendance().map((r) => (r.id === row.id ? { ...r, synced: true, token: undefined } : r)));
+        logEvent({
+          eventType: "attendance_replay_refused",
+          eventDescription: "The cloud refused an attendance record kept on this PC; it stays in the local copy only.",
+          threatLevel: "medium",
+          detail: JSON.stringify({ comlabId: row.comlabId, classId: row.classId ?? null, timeIn: row.timeIn }),
+          actorUserId: "system",
+          actorRole: "system",
+          riskTier: "medium",
+        });
       }
-      setLocalAttendance(getLocalAttendance().map((r) => (r.id === row.id ? { ...r, synced: true } : r)));
-    } catch (e) {
-      console.warn("[main] flushPendingAttendance: still offline, will retry later:", e);
-      break;
     }
+  } finally {
+    attendanceFlushBusy = false;
   }
 }
 
@@ -789,6 +833,7 @@ async function syncStationDesignation(): Promise<void> {
       op: "station_get",
       hostname,
       machineGuid,
+      policyVersion: blocklistVersion,
     });
     if (res.ok === false) throw new Error(res.error ?? "station_get failed");
 
@@ -1189,11 +1234,12 @@ async function insertAuditRemote(row: AuditRow): Promise<void> {
 
 async function listBlockedDomainsRemote(): Promise<string[]> {
   try {
-    const response = await cloudCall<{ ok?: boolean; domains?: unknown[] }>(
+    const response = await cloudCall<{ ok?: boolean; domains?: unknown[]; version?: string }>(
       CLOUD_ENDPOINTS.policy,
       { op: "list_blocked_domains" },
     );
     const incoming = Array.isArray(response.domains) ? response.domains : [];
+    blocklistVersion = String(response.version ?? "");
     return Array.from(
       new Set(
         incoming
@@ -1208,6 +1254,8 @@ async function listBlockedDomainsRemote(): Promise<string[]> {
 }
 
 let blockedDomainsFetchedAt = 0;
+/** The version of the blocklist this PC last received, reported with its station sync. */
+let blocklistVersion = "";
 
 /**
  * The blocklist rarely changes, so the student enforcement loop (every 15 s) re-reads it from the cloud
@@ -1265,7 +1313,7 @@ function findRequest(id: string): ApprovalRequest | undefined {
 
 // Request budget: a Lambda account may allow only 10 calls at once, shared by every PC. These are
 // spread out and staggered so a full lab stays well inside it (see docs/DEPLOYMENT_CHECKLIST.md).
-const DISPATCH_POLL_MS = 20_000;
+const DISPATCH_POLL_MS = 30_000;
 const STATION_SYNC_MS = 120_000;
 const BLOCKLIST_MAX_AGE_MS = 60_000;
 
@@ -1600,9 +1648,10 @@ async function executeAction(action: AgentAction): Promise<ActionExecutionResult
     const prev = store.get("session");
     if (prev?.role === "student") {
       const station = getLabStationProfile();
-      closeLocalOpenAttendanceSession(prev.userId, station.comlabId);
+      const closedId = closeLocalOpenAttendanceSession(prev.userId, station.comlabId);
       try {
-        await attendanceCheckOutCloud(prev.userId, station.comlabId);
+        await attendanceCheckOutCloud();
+        if (closedId) settleAttendance(closedId);
       } catch (e) {
         console.warn("[main] executeAction terminate_session: attendance sync failed, retained locally:", e);
       }
@@ -1656,16 +1705,13 @@ let examQuitLocked = false;
 /** Windows is shutting down or logging off. */
 let systemShuttingDown = false;
 
-/**
- * Registers or removes the Windows login item. Portable builds run from a
- * temp extraction folder, so the real exe path is PORTABLE_EXECUTABLE_FILE.
- */
+/** Registers or removes the Windows login item. */
 function applyAutoStart(enabled: boolean): void {
   if (IS_DEV || process.platform !== "win32") return;
   try {
     app.setLoginItemSettings({
       openAtLogin: enabled,
-      path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+      path: process.execPath,
     });
   } catch (e) {
     console.warn("[main] applyAutoStart failed:", e);
@@ -1806,13 +1852,7 @@ function syncStudentRuntimeEnforcement(): void {
 function startPythonService(): void {
   try {
     const isPacked = app.isPackaged;
-    // Directory build (python-service/service/service.exe) is preferred: a
-    // one-file build self-extracts on every launch. The legacy one-file path
-    // is kept as a fallback for older packages.
-    const serviceDirExe = path.join(process.resourcesPath, "python-service", "service", "service.exe");
-    const legacyServiceExe = path.join(process.resourcesPath, "python-service", "service.exe");
-    const serviceExe = fsSync.existsSync(serviceDirExe) ? serviceDirExe : legacyServiceExe;
-    const packedScriptPath = path.join(process.resourcesPath, "python-service", "service.py");
+    const serviceExe = path.join(process.resourcesPath, "python-service", "service", "service.exe");
     // Compiled main lives in dist-electron/electron/ — repo root is two levels up.
     const scriptPath = path.join(__dirname, "..", "..", "python-service", "service.py");
 
@@ -1820,22 +1860,13 @@ function startPythonService(): void {
     let args: string[];
 
     if (isPacked) {
-      if (fsSync.existsSync(serviceExe)) {
-        cmd = serviceExe;
-        args = [];
-      } else if (fsSync.existsSync(packedScriptPath)) {
-        const pythonExe = process.env.PCU_PYTHON_EXE || (process.platform === "win32" ? "python" : "python3");
-        cmd = pythonExe;
-        args = [packedScriptPath];
-        console.warn(
-          `[main] Packaged service.exe missing at ${serviceExe}; falling back to script mode (${packedScriptPath}).`,
-        );
-      } else {
-        console.warn(
-          `[main] Packaged Python sidecar missing. Expected ${serviceExe} or ${packedScriptPath} — sidecar disabled.`,
-        );
+      // Only the verified sidecar: a packaged app never falls back to a script or an interpreter named by the environment.
+      if (!fsSync.existsSync(serviceExe)) {
+        console.warn(`[main] Packaged sidecar missing at ${serviceExe}; sidecar disabled.`);
         return;
       }
+      cmd = serviceExe;
+      args = [];
     } else if (!fsSync.existsSync(scriptPath)) {
       console.warn(`[main] Python service script not found at ${scriptPath} — sidecar disabled.`);
       return;
@@ -2148,7 +2179,12 @@ function recordFailedSignIn(reason: string): void {
 
 /** Students may only sign in on a PC an administrator has assigned, or their attendance would land in the wrong lab. */
 function stationReadyForStudents(): boolean {
-  return store.get("stationManaged") === true || process.env.RUNA_ALLOW_UNASSIGNED === "1";
+  return store.get("stationManaged") === true || (!app.isPackaged && process.env.RUNA_ALLOW_UNASSIGNED === "1");
+}
+
+/** What a sign-in says about this machine; the cloud checks it against the station table. */
+function thisPc() {
+  return { comlabId: getLabStationProfile().comlabId, hostname: os.hostname(), machineGuid };
 }
 
 type SignInMethod = "google" | "visitor_code" | "class_code" | "faculty_code" | "admin_passphrase";
@@ -2200,9 +2236,12 @@ async function endSession(reason: SessionEndReason): Promise<void> {
         const closedId = closeLocalOpenAttendanceSession(prev.userId, comlabId);
         try {
           // Normally the token is still valid here (the watchdog ends sessions a minute early). If the
-          // PC slept past the expiry, the token is dead, so the machine checks the student out instead.
-          await attendanceCheckOutCloud(prev.userId, comlabId, isExpired(prev, Date.now()));
-          if (closedId) setLocalAttendance(getLocalAttendance().map((r) => (r.id === closedId ? { ...r, synced: true } : r)));
+          // PC slept past the expiry, the token is dead, so the queue replays the closed row instead.
+          if (isExpired(prev, Date.now())) void flushPendingAttendance();
+          else {
+            await attendanceCheckOutCloud();
+            if (closedId) settleAttendance(closedId);
+          }
         } catch (e) {
           console.warn("[main] Attendance check-out skipped or failed; queued for retry:", e);
         }
@@ -2328,7 +2367,13 @@ function registerIpcHandlers(): void {
   migrateLabShortcuts();
 
   // ── Session management ──────────────────────
-  ipcMain.handle("session:get", () => store.get("session"));
+  // Who is signed in, without the token: the page has no use for it, and only this process talks to the cloud.
+  ipcMain.handle("session:get", () => {
+    const s = store.get("session");
+    if (!s) return null;
+    const { token: _token, ...person } = s;
+    return person;
+  });
 
   ipcMain.handle("session:clear", async () => {
     await endSession("signed_out");
@@ -2351,7 +2396,7 @@ function registerIpcHandlers(): void {
       const { idToken, nonce } = await pendingSignIn.result;
       mainWindow?.show();
       mainWindow?.focus();
-      const res = await cloudCall<CloudSession>(CLOUD_ENDPOINTS.policy, { op: "auth_google", idToken, nonce });
+      const res = await cloudCall<CloudSession>(CLOUD_ENDPOINTS.policy, { op: "auth_google", idToken, nonce, ...thisPc() });
       return await completeSignIn(res, "google");
     } catch (e) {
       if (e instanceof SignInFailure) {
@@ -2380,7 +2425,7 @@ function registerIpcHandlers(): void {
         code: String(code ?? ""),
         identity: String(identity ?? ""),
         name: String(name ?? ""),
-        comlabId: getLabStationProfile().comlabId,
+        ...thisPc(),
       });
       return await completeSignIn(res, "visitor_code");
     } catch (e) {
@@ -2396,6 +2441,8 @@ function registerIpcHandlers(): void {
       return { classCode: c.classCode, adminSignIn: c.adminSignIn, google: c.google, reachable: true };
     } catch {
       return { classCode: true, adminSignIn: true, google: false, reachable: false };
+    } finally {
+      startupMark("signin_interactive"); // the sign-in screen asks this as soon as it is on screen
     }
   });
 
@@ -2408,7 +2455,7 @@ function registerIpcHandlers(): void {
         code: String(args?.code ?? ""),
         identity: String(args?.identity ?? ""),
         name: String(args?.name ?? ""),
-        comlabId: getLabStationProfile().comlabId,
+        ...thisPc(),
       });
       return await completeSignIn(res, res.user?.role === "professor" ? "faculty_code" : "class_code");
     } catch (e) {
@@ -2422,6 +2469,7 @@ function registerIpcHandlers(): void {
         op: "auth_admin",
         email: String(args?.email ?? ""),
         passphrase: String(args?.passphrase ?? ""),
+        hostname: os.hostname(),
       });
       return await completeSignIn(res, "admin_passphrase");
     } catch (e) {
@@ -2445,11 +2493,12 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("station:list", async () => {
     requireAdmin();
-    const res = await staffCloudCall<{ ok?: boolean; stations?: StationRecord[]; error?: string }>(CLOUD_ENDPOINTS.policy, {
+    const res = await staffCloudCall<{ ok?: boolean; stations?: Array<StationRecord & { policyVersion?: string }>; policyVersion?: string; error?: string }>(CLOUD_ENDPOINTS.policy, {
       op: "station_list",
     });
     if (res.ok === false) throw new Error(res.error ?? "station_list failed");
-    return Array.isArray(res.stations) ? res.stations : [];
+    const stations = Array.isArray(res.stations) ? res.stations : [];
+    return stations.map((s) => ({ ...s, policyCurrent: !!s.policyVersion && s.policyVersion === res.policyVersion }));
   });
 
   ipcMain.handle(
@@ -2548,13 +2597,17 @@ function registerIpcHandlers(): void {
         classId?: number | null;
       },
     ) => {
-      const nowIso = new Date().toISOString();
-      // Who is checking in, and from where, is decided here. The window only supplies the class it resolved.
+      // Only a signed-in student has an attendance session; there is no writing one for someone else.
       const who = store.get("session");
+      const viewer = recordViewer(who, Date.now());
+      if (!who || viewer?.role !== "student") return false;
+      const nowIso = new Date().toISOString();
+      // Who is checking in, and from where, is decided here. The window only supplies the class it
+      // resolved, and the cloud holds even that to the session.
       const place = getLabStationProfile();
       const local: AttendanceSessionRow = {
         id: randomUUID(),
-        studentEmail: who?.userId ?? payload.studentEmail,
+        studentEmail: who.userId,
         comlabId: place.comlabId,
         comlabLabel: `COMLAB ${place.comlabId}`,
         workstationLabel: place.workstationLabel,
@@ -2564,39 +2617,20 @@ function registerIpcHandlers(): void {
         timeOut: null,
         lastSeenAt: nowIso,
         synced: false,
+        token: who.token,
       };
       setLocalAttendance([...getLocalAttendance(), local]);
       try {
         await cloudCall(CLOUD_ENDPOINTS.audit, {
           op: "attendance_check_in",
-          studentEmail: local.studentEmail,
-          comlabId: local.comlabId,
-          comlabLabel: local.comlabLabel,
-          workstationLabel: local.workstationLabel,
-          professorName: local.professorName,
+          opId: local.id,
           classId: local.classId ?? null,
           timeIn: local.timeIn,
         });
-        setLocalAttendance(getLocalAttendance().map((r) => (r.id === local.id ? { ...r, synced: true } : r)));
+        settleAttendance(local.id);
         void flushPendingAttendance(); // the cloud answered, so push anything recorded while it was away
       } catch (e) {
         console.warn("[main] attendance:checkIn: offline — recorded locally, will sync later:", e);
-      }
-      return true;
-    },
-  );
-
-  ipcMain.handle(
-    "attendance:checkOut",
-    async (_e, payload: { studentEmail: string; comlabId: string }) => {
-      const matchedId = closeLocalOpenAttendanceSession(payload.studentEmail, payload.comlabId);
-      try {
-        await attendanceCheckOutCloud(payload.studentEmail, payload.comlabId);
-        if (matchedId) {
-          setLocalAttendance(getLocalAttendance().map((r) => (r.id === matchedId ? { ...r, synced: true } : r)));
-        }
-      } catch (e) {
-        console.warn("[main] attendance:checkOut: offline — recorded locally, will sync later:", e);
       }
       return true;
     },
@@ -2643,13 +2677,13 @@ function registerIpcHandlers(): void {
       return Array.from(merged.values())
         .sort((a, b) => (b.timeIn ?? "").localeCompare(a.timeIn ?? ""))
         .slice(0, cap)
-        .map(({ synced: _synced, ...rest }) => rest);
+        .map(({ synced: _synced, token: _token, ...rest }) => rest);
     },
   );
 
   // ── Classes & rosters ───────────────────────
   ipcMain.handle("classes:list", async (_e, filter?: { professorEmail?: string; comlabId?: string }) => {
-    recordReader();
+    const viewer = recordReader();
     const professorEmail = filter?.professorEmail?.trim().toLowerCase() || undefined;
     const comlabId = filter?.comlabId?.trim() || undefined;
     try {
@@ -2672,7 +2706,7 @@ function registerIpcHandlers(): void {
       return rows;
     } catch (e) {
       console.warn("[main] classes:list: cloud unavailable — using cache:", e);
-      return (store.get("classesCache") as ClassRow[]).filter(
+      return visibleCachedClasses(viewer, store.get("classesCache") as ClassRow[], getLabStationProfile().comlabId).filter(
         (c) =>
           (!professorEmail || c.professorEmail === professorEmail) && (!comlabId || c.comlabId === comlabId),
       );
@@ -2750,6 +2784,8 @@ function registerIpcHandlers(): void {
     invalid_term_dates: "The term must end on or after the day it starts.",
     invalid_professor_email: "The professor's email must be an @pcu.edu.ph address.",
     lab_not_assigned: "You can only add classes in a lab where an administrator has already given you one.",
+    domain_not_listed: "That domain is not on the blocklist, so nothing was removed.",
+    server_error: "The Runa server had a problem and nothing was changed. Try again in a moment.",
     // Raised by cloudCall after its 429 retries; staff toasts used to show the raw code.
     server_busy: "The Runa server is busy (too many requests at once). Nothing was changed; wait a minute and try again.",
   };
@@ -3012,13 +3048,23 @@ function registerIpcHandlers(): void {
       const method = options?.method ?? "POST";
       const timeoutMs = options?.timeoutMs ?? 15_000;
       const url = `${pythonBaseUrl()}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
+      // The assistant answers people, not windows: the cloud takes its role from this session, whatever the page asks for.
+      let body = payload ?? {};
+      let session: Record<string, string> = {};
+      if (/^\/?ai-task\b/.test(endpoint)) {
+        const who = store.get("session");
+        const viewer = recordViewer(who, Date.now());
+        if (!who || !viewer) return { ok: false, error: SIGN_IN_REQUIRED };
+        body = { ...(body as object), role: viewer.role };
+        session = { "x-runa-session": who.token };
+      }
       try {
         const res =
           method === "GET"
             ? await axios.get(url, { timeout: timeoutMs, headers: sidecarHeaders() })
-            : await axios.post(url, payload ?? {}, {
+            : await axios.post(url, body, {
                 timeout: timeoutMs,
-                headers: { "Content-Type": "application/json", ...sidecarHeaders() },
+                headers: { "Content-Type": "application/json", ...sidecarHeaders(), ...session },
               });
         return { ok: true, data: res.data };
       } catch (err: unknown) {
@@ -3448,7 +3494,7 @@ function registerIpcHandlers(): void {
       // A student heartbeat also refreshes last_seen_at on their open attendance
       // row, so "still here" is visible on the institutional record.
       if (args.eventType === "presence_heartbeat" && args.actorRole === "student") {
-        void cloudCall(CLOUD_ENDPOINTS.audit, { op: "attendance_touch", studentEmail: args.actorUserId }).catch(() => {});
+        void cloudCall(CLOUD_ENDPOINTS.audit, { op: "attendance_touch" }).catch(() => {});
       }
       return true;
     },
@@ -3749,7 +3795,9 @@ function registerIpcHandlers(): void {
       op: "delete_blocked_domain",
       domain: d,
     });
-    if (res.ok === false) throw new Error(res.error ?? "delete_blocked_domain failed");
+    if (res.ok === false) {
+      throw new Error(res.error === "domain_not_listed" ? "That domain is not on the blocklist, so nothing was removed." : (res.error ?? "delete_blocked_domain failed"));
+    }
     store.set("blockedDomains", (store.get("blockedDomains") as string[]).filter((x) => x !== d));
     logEvent({
       eventType: "blocklist_domain_removed",
@@ -4149,7 +4197,7 @@ app.on("before-quit", (event) => {
       const profile = getLabStationProfile();
       closeLocalOpenAttendanceSession(session.userId, profile.comlabId);
       // Best-effort; don't block app quit on a network round trip. The queue retries it if needed.
-      void attendanceCheckOutCloud(session.userId, profile.comlabId).catch(() => {});
+      void attendanceCheckOutCloud().catch(() => {});
     }
     if (session) {
       logEvent({

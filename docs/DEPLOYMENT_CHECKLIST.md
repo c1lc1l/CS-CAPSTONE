@@ -55,7 +55,7 @@ Nothing in this step is ever copied to a lab PC except the shared key (step 3).
 
 - [ ] `copy runa.config.example.json runa.config.json` and fill in `RUNA_API_KEY` (the same value as on the Lambdas) and `AI_LAMBDA_URL`. This file is git-ignored. Only those two keys are accepted; the build refuses anything else, so a service key cannot be shipped by accident.
 - [ ] Commit first: `npm run build:win` refuses uncommitted source. Then `npm ci`, `npm test` (every suite must pass) and `npm run build:win`. It rebuilds the sidecar, refuses one that does not match the source, packages into `release/rc` and writes `release-manifest.json` and `SHA256SUMS.txt`. The build also stops with a clear message if `runa.config.json` is missing or still has the example values. Full procedure: `docs/demo-preflight/RUNA_RELEASE_GATE_REPORT.md`.
-- [ ] Copy the one exe to each PC (or share it from a network folder). Nothing else is needed: no `.env`, no settings file.
+- [ ] Copy the one installer from `release/rc-<version>` to each PC and run it (`/S` for silent). It installs per user with no administrator rights. Nothing else is needed: no `.env`, no settings file. Uninstall from Settings → Apps; students' `Runa_Folder` stays in `%APPDATA%\pcu-lab-portal`. Never distribute `release/harness-<version>`: it accepts debugging switches.
 
 What the built-in key does and does not protect: anyone with the exe can unpack the key. It only lets a PC reach the sign-in screen and a few machine-level calls; it grants no staff power. To change it, put the new key on the Lambdas **in addition to** the old one (comma-separated in `RUNA_API_KEY`), rebuild the exe with the new key, update the PCs, then remove the old key from the Lambdas.
 

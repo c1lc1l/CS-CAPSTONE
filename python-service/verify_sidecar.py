@@ -100,7 +100,7 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def probe(cmd: list[str]) -> dict[str, bool]:
+def probe(cmd: list[str], fingerprint: str | None = None) -> dict[str, bool]:
     """Runs the sidecar against a fake profile holding one visit before the bound and one after it."""
     now = int(time.time() * 1000)
     port = str(free_port())
@@ -144,6 +144,8 @@ def probe(cmd: list[str]) -> dict[str, bool]:
                 except (OSError, urllib.error.URLError):
                     time.sleep(0.25)
             checks["answers /health"] = bool(health)
+            if fingerprint is not None:
+                checks["/health names the build it is"] = bool(health) and (health.get("build") or {}).get("sourceFingerprint") == fingerprint
             if not health:
                 return checks
             models = health.get("models") or {}
@@ -176,7 +178,7 @@ def verify(service_dir: Path, root: Path = ROOT, cmd: list[str] | None = None) -
     checks["built from the current sources and models"] = info.get("sourceFingerprint") == source_fingerprint(root)
     if cmd is None:
         checks["exe matches its build record"] = info.get("exeSha256") == sha256_file(exe)
-    return {**checks, **probe(cmd or [str(exe.resolve())])}
+    return {**checks, **probe(cmd or [str(exe.resolve())], None if cmd else info.get("sourceFingerprint"))}
 
 
 def main() -> int:

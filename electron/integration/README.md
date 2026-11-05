@@ -12,11 +12,17 @@ These run the **real compiled main process** (`dist-electron/electron/main.js`) 
 
 Run `npm run build:electron` first.
 
-`scripts/validate_packaged.mjs` tests a **built release candidate** the same way, through the real portable wrapper with the cloud blocked at a local proxy: `node --no-warnings scripts/validate_packaged.mjs "release/rc/<exe>"`. It opens a window for a few minutes, and it is not part of `npm test`.
+Three scripts test a **built release**. Each opens windows for a few minutes, and none is part of `npm test`:
+
+- `scripts/validate_packaged.mjs "release/harness-<version>/win-unpacked/PCU Lab Portal.exe"`: the test build with the cloud blocked at a local proxy.
+- `scripts/validate_e2e.mjs "release/harness-<version>/win-unpacked/PCU Lab Portal.exe"`: the test build against the real Lambda handlers on this PC (`aws/lambda/local_cloud.py`), then launch stress.
+- `scripts/validate_production.mjs "release/rc-<version>/PCU Lab Portal Setup <version>.exe"`: the release itself, installed, attacked and uninstalled. It backs up and restores this PC's real Runa store.
+
+The release refuses every command-line switch, so the first two use the test build: the same code with `runaTestHarness` set inside its `app.asar`. `scripts/release_manifest.mjs` refuses to pass that build as a release.
 
 ## What these are not
 
-**None of these is an end-to-end test.** Nothing here touches AWS, Supabase, a packaged exe, the portable wrapper, real browsers or a laboratory PC. Those are covered by the release smoke test in `docs/demo-preflight/RUNA_RELEASE_GATE_REPORT.md`.
+**None of these is an end-to-end test.** Nothing here touches AWS, Supabase, a packaged exe, real browsers or a laboratory PC. Those are covered by the release smoke test in `docs/demo-preflight/RUNA_RELEASE_GATE_REPORT.md`.
 
 ## Safety
 

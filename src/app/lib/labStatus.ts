@@ -21,14 +21,34 @@ export interface StationInfo {
   /** epoch ms; 0 when the machine was registered but never assigned */
   assignedAt: number;
   lastSeenAt: number;
+  /** True when this PC has reported the blocklist version the cloud holds now. */
+  policyCurrent?: boolean;
+}
+
+/**
+ * Where a proposed block has got to. Each stage is reported only from what proves it: the request's own
+ * status, the cloud's blocklist, and what PCs have reported receiving. A received policy is applied by
+ * reading browser history after a visit; it does not stop a page from loading.
+ */
+export function blockProposalState(
+  request: { status: string; action: { payload?: Record<string, unknown> } },
+  blocked: ReadonlyArray<string>,
+  stations: ReadonlyArray<Pick<StationInfo, "assignedAt" | "policyCurrent">>,
+): string {
+  if (request.status === "pending") return "Awaiting approval";
+  if (request.status === "rejected") return "Rejected";
+  if (request.status === "info_requested") return "More information requested";
+  if (!blocked.includes(String(request.action.payload?.domain ?? ""))) return "Approved, but not on the blocklist (not saved, or removed since)";
+  const assigned = stations.filter((s) => s.assignedAt > 0);
+  return `Saved to the cloud; received by ${assigned.filter((s) => s.policyCurrent).length} of ${assigned.length} assigned PCs`;
 }
 
 export type StationConnectivity = "online" | "offline" | "pending_sync";
 
 /**
  * Connectivity from the cloud row, kept apart from assignment. A PC that has not checked in since its
- * latest assignment has not confirmed it yet ("pending_sync"): assigning stamps last_seen_at on the
- * deployed Lambda, so a switched-off PC used to look online for 5 minutes (pilot audit, issue C).
+ * latest assignment has not confirmed it yet ("pending_sync"). Older Lambdas stamp last_seen_at when
+ * assigning, so this stays correct whichever version is deployed (pilot audit, issue C).
  */
 export function stationConnectivity(s: Pick<StationInfo, "assignedAt" | "lastSeenAt">, now: number): StationConnectivity {
   if (s.assignedAt > 0 && s.lastSeenAt <= s.assignedAt) return "pending_sync";

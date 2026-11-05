@@ -1,6 +1,6 @@
 {
   "name": "pcu-lab-portal",
-  "version": "1.0.0",
+  "version": "1.0.1-rc.2",
   "description": "PCU Lab Portal – Agentic RPA Desktop Application",
   "private": true,
   "main": "dist-electron/electron/main.js",
@@ -14,8 +14,7 @@
     "check:config": "node --no-warnings scripts/check_build_config.mjs",
     "verify:sidecar": "python python-service/verify_sidecar.py python-service/service",
     "release:preflight": "node --no-warnings scripts/release_manifest.mjs --preflight",
-    "release:manifest": "node --no-warnings scripts/release_manifest.mjs release/rc",
-    "build:win": "npm run release:preflight && npm run check:config && npm run build:sidecar && npm run verify:sidecar && npm run build && electron-builder --win portable --config.directories.output=release/rc --config.extraMetadata.version=1.0.1-rc.1 && npm run release:manifest",
+    "build:win": "npm run release:preflight && npm run check:config && npm run build:sidecar && npm run verify:sidecar && npm run build && node --no-warnings scripts/build_release.mjs",
     "test": "npm run build:electron && node scripts/run_tests.mjs",
     "test:electron": "node --no-warnings electron/integration/realElectron.test.mjs",
     "preview": "vite preview"
@@ -123,10 +122,21 @@
       }
     ],
     "win": {
-      "target": "portable"
+      "target": "nsis"
     },
-    "portable": {
-      "unpackDirName": true
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "PCU Lab Portal Setup ${version}.${ext}"
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
     }
   }
 }

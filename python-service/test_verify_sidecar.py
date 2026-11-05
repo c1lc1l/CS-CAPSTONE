@@ -109,7 +109,7 @@ class Gate(unittest.TestCase):
         exe.write_bytes(b"swapped")
         checks = {}
         real_probe = vs.probe
-        vs.probe = lambda cmd: {}
+        vs.probe = lambda cmd, fingerprint=None: {}
         try:
             checks = vs.verify(self.service, self.root)
         finally:
@@ -139,13 +139,16 @@ class Pipeline(unittest.TestCase):
     def test_build_win_cannot_skip_the_sidecar(self):
         pkg = json.loads((vs.ROOT / "package.json").read_text(encoding="utf-8"))
         steps = pkg["scripts"]["build:win"]
-        order = [steps.index(s) for s in ("build:sidecar", "verify:sidecar", "electron-builder", "release:manifest")]
-        self.assertEqual(order, sorted(order), "sidecar, then its gate, then packaging, then the manifest")
+        order = [steps.index(s) for s in ("build:sidecar", "verify:sidecar", "build_release.mjs")]
+        self.assertEqual(order, sorted(order), "sidecar, then its gate, then packaging")
+        script = (vs.ROOT / "scripts" / "build_release.mjs").read_text(encoding="utf-8")
+        self.assertLess(script.index("electron-builder"), script.index("release_manifest.mjs"), "the manifest comes last")
         self.assertIn("service/**/*", pkg["build"]["extraResources"][0]["filter"])
 
     def test_packaging_cannot_overwrite_the_rollback_exe(self):
-        pkg = json.loads((vs.ROOT / "package.json").read_text(encoding="utf-8"))
-        self.assertIn("--config.directories.output=release/rc", pkg["scripts"]["build:win"])
+        script = (vs.ROOT / "scripts" / "build_release.mjs").read_text(encoding="utf-8")
+        self.assertIn("release/rc-${version}", script)
+        self.assertIn("already exists", script)
 
 
 if __name__ == "__main__":

@@ -40,12 +40,15 @@ OP_ROLES = {
     "insert": ALL,
     "insert_late": ("system",),
     "audit_for_users": STAFF,
-    "attendance_check_in": ("admin", "student", "system"),
-    "attendance_check_out": ("admin", "student", "system"),
-    "attendance_touch": ("admin", "student", "system"),
+    # A person's own session. The shared key alone can write nothing here: it ships in every copy of the
+    # app, so holding it says nothing about who is in the room. attendance_replay needs a session token too.
+    "attendance_check_in": ("admin", "student"),
+    "attendance_check_out": ("admin", "student"),
+    "attendance_touch": ("admin", "student"),
+    "attendance_replay": ("system",),
     "attendance_list": STAFF,
-    "attendance_close_stale": ALL,
-    "class_list": ALL,
+    "attendance_close_stale": STAFF,
+    "class_list": ("admin", "professor", "student"),
     "class_upsert": STAFF,
     "class_code_rotate": STAFF,
     "roster_list": STAFF,
@@ -126,7 +129,7 @@ def _authorize(event, op, op_roles, now=None):
     keys = [k.strip() for k in RUNA_API_KEY.split(",") if k.strip()]
     if not keys:
         if ALLOW_UNAUTHENTICATED:  # local experiments only
-            return {"role": h.get("x-runa-role", "admin").strip().lower(), "user": h.get("x-runa-user", "").strip().lower(), "name": ""}, None
+            return {"role": h.get("x-runa-role", "admin").strip().lower(), "user": h.get("x-runa-user", "").strip().lower(), "name": "", "claims": {}}, None
         return None, (500, "server_not_configured")
     supplied = h.get("x-runa-key", "").encode("utf-8")
     # Every key is compared, so the time taken does not reveal which one matched.
@@ -139,9 +142,9 @@ def _authorize(event, op, op_roles, now=None):
         claims, why = _verify_token(token, RUNA_TOKEN_SECRET, now if now is not None else time.time())
         if claims is None:
             return None, (401, "session_expired" if why == "expired" else "unauthorized")
-        ctx = {"role": claims["role"], "user": claims["sub"].strip().lower(), "name": str(claims.get("name") or "")}
+        ctx = {"role": claims["role"], "user": claims["sub"].strip().lower(), "name": str(claims.get("name") or ""), "claims": claims}
     else:
-        ctx = {"role": "system", "user": "", "name": ""}
+        ctx = {"role": "system", "user": "", "name": "", "claims": {}}
     allowed = op_roles.get(op)
     if allowed is None:
         return None, (400, "unsupported_op")
@@ -378,15 +381,11 @@ def _op_insert(row, ctx):
     workstation = row.get("workstationId") or row.get("workstation_id")
     if workstation:
         payload["workstation_id"] = str(workstation)[:120]
-    url = f"{SUPABASE_URL}/rest/v1/{TABLE}"
-    try:
-        _http_json("POST", url, payload=payload, headers=_headers("return=minimal"))
-    except RuntimeError as e:
-        # Migration 006 not applied yet: keep logging, just without the column.
-        if "workstation_id" not in str(e) or "workstation_id" not in payload:
-            raise
-        payload.pop("workstation_id", None)
-        _http_json("POST", url, payload=payload, headers=_headers("return=minimal"))
+    # A row's hash is unique to it, so a retry whose first answer was lost does not add a copy.
+    if row.get("rowHash"):
+        payload["client_op_id"] = str(row["rowHash"])[:80]
+    url = f"{SUPABASE_URL}/rest/v1/{TABLE}?on_conflict=client_op_id"
+    _http_json("POST", url, payload=payload, headers=_headers("resolution=ignore-duplicates,return=minimal"))
     return {"ok": True}
 
 
@@ -420,11 +419,6 @@ def _professor_owns_class(ctx, class_id) -> bool:
     return bool(rows) and _same_user(rows[0].get("professor_email"), ctx["user"])
 
 
-def _student_is_self(ctx, email) -> bool:
-    """A student machine may only write attendance for the signed-in student."""
-    return ctx["role"] != "student" or _same_user(email, ctx["user"])
-
-
 def _professor_roster_emails(ctx) -> set:
     """Every student email on any roster of this professor's classes."""
     q = parse.urlencode({"select": "id", "professor_email": f"eq.{ctx['user'].lower()}"})
@@ -434,7 +428,12 @@ def _professor_roster_emails(ctx) -> set:
         return set()
     q = parse.urlencode({"select": "student_email", "class_id": f"in.({','.join(ids)})", "limit": "5000"})
     rows = _http_json("GET", f"{SUPABASE_URL}/rest/v1/{ROSTER_TABLE}?{q}", headers=_headers()) or []
-    return {str(r.get("student_email") or "").strip().lower() for r in rows}
+    rostered = {str(r.get("student_email") or "").strip().lower() for r in rows}
+    # A professor can edit their own roster, so a name on it proves nothing: adding someone must not open
+    # that person's trail. Attendance rows are bound to a signed session, which the professor cannot write.
+    q = parse.urlencode({"select": "student_email", "class_id": f"in.({','.join(ids)})", "limit": "5000"})
+    rows = _http_json("GET", f"{SUPABASE_URL}/rest/v1/{ATT_TABLE}?{q}", headers=_headers()) or []
+    return rostered & {str(r.get("student_email") or "").strip().lower() for r in rows}
 
 
 def _op_audit_for_users(body: dict, ctx):
@@ -471,7 +470,8 @@ def _op_attendance_close_stale(body: dict):
         stale_min = int(body.get("staleMinutes", 20))
     except (TypeError, ValueError):
         stale_min = 20
-    stale_min = max(5, min(stale_min, 240))
+    # Heartbeats come every 5 minutes, so anything shorter could close a student who is still here.
+    stale_min = max(15, min(stale_min, 240))
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_min)).isoformat()
     q = parse.urlencode(
         {
@@ -499,84 +499,173 @@ def _op_attendance_close_stale(body: dict):
     return {"ok": True, "closed": closed}
 
 
-def _attendance_close_open_rows(student_email: str, comlab_id: str, workstation: str):
+def _bound_attendance(body, ctx):
     """
-    Close this student's still-open session on THIS workstation (a re-login on the same PC).
-    Their session on a different PC stays open, so the same account on two machines is visible
-    instead of silently ending the first one.
+    The fields an attendance row may hold, or None if the request is not allowed to write one.
+
+    For a student every field comes from the signed session: who, which class, which lab and which PC
+    were settled at sign-in, so an edited request cannot place them anywhere else. Fields the request
+    sends must agree with the session. Administrators correct records, so theirs are taken as sent.
     """
-    se = _safe_eq(student_email)
-    cid = _safe_eq(comlab_id)
-    ws = _safe_eq(workstation)
+    sent_email = str(body.get("studentEmail") or body.get("student_email") or "").strip()
+    sent_lab = str(body.get("comlabId") or body.get("comlab_id") or "").strip()
+    sent_class = _opt_int(body.get("classId") or body.get("class_id"))
+    if ctx["role"] == "admin":
+        return {
+            "studentEmail": sent_email,
+            "comlabId": sent_lab,
+            "comlabLabel": str(body.get("comlabLabel") or body.get("comlab_label") or ""),
+            "workstationLabel": str(body.get("workstationLabel") or body.get("workstation_label") or ""),
+            "professorName": str(body.get("professorName") or body.get("professor_name") or ""),
+            "classId": sent_class,
+        }
+    claims = ctx.get("claims") or {}
+    lab, class_id = str(claims.get("lab") or ""), claims.get("cid")
+    if not lab or not ctx["user"]:
+        return None
+    if (sent_email and not _same_user(sent_email, ctx["user"])) or (sent_lab and sent_lab != lab):
+        return None
+    if class_id is not None and sent_class is not None and sent_class != class_id:
+        return None
+    return {
+        "studentEmail": ctx["user"],
+        "comlabId": lab,
+        "comlabLabel": f"COMLAB {lab}",
+        "workstationLabel": str(claims.get("ws") or ""),
+        "professorName": str(claims.get("prof") or ""),
+        "classId": class_id,
+    }
+
+
+def _within(moment, lo, hi):
+    """`moment` (a time or None) held between two epoch seconds, as an ISO string."""
+    bound = _iso_bound(moment)
+    at = datetime.fromisoformat(bound).timestamp() if bound else hi
+    return datetime.fromtimestamp(max(lo, min(at, hi)), tz=timezone.utc).isoformat()
+
+
+def _attendance_add(place, time_in, op_id):
+    """
+    Adds a session once. Returns True if this call added it. `op_id` makes a retry the same operation,
+    so a check-in whose answer was lost cannot become a second row or close the first one.
+    """
     now = _now_iso()
-    q = f"student_email=eq.{se}&comlab_id=eq.{cid}&workstation_label=eq.{ws}&time_out=is.null"
-    url = f"{SUPABASE_URL}/rest/v1/{ATT_TABLE}?{q}"
-    payload = {"time_out": now, "updated_at": now, "last_seen_at": now}
-    try:
-        _http_json("PATCH", url, payload=payload, headers=_headers("return=minimal"))
-    except RuntimeError:
-        pass
-
-
-def _op_attendance_check_in(body: dict):
-    student_email = str(body.get("studentEmail") or body.get("student_email") or "").strip()
-    comlab_id = str(body.get("comlabId") or body.get("comlab_id") or "").strip()
-    if not student_email or not comlab_id:
-        return {"ok": False, "error": "studentEmail and comlabId required"}
-    comlab_label = str(body.get("comlabLabel") or body.get("comlab_label") or "")
-    workstation = str(body.get("workstationLabel") or body.get("workstation_label") or "")
-    professor = str(body.get("professorName") or body.get("professor_name") or "")
-    class_id = _opt_int(body.get("classId") or body.get("class_id"))
-    ti = _to_iso(body.get("timeIn") or body.get("time_in"))
-    now = _now_iso()
-
-    # A PC replays check-ins it recorded while offline, and may replay one the cloud already has.
-    # The same student and the same time-in is the same check-in: do not close it or add a copy.
-    dq = parse.urlencode({"select": "id", "student_email": f"eq.{student_email}", "time_in": f"eq.{ti}", "limit": "1"})
-    if _http_json("GET", f"{SUPABASE_URL}/rest/v1/{ATT_TABLE}?{dq}", headers=_headers()):
-        return {"ok": True, "duplicate": True}
-
-    _attendance_close_open_rows(student_email, comlab_id, workstation)
-
     payload = {
-        "student_email": student_email,
-        "comlab_id": comlab_id,
-        "comlab_label": comlab_label,
-        "workstation_label": workstation,
-        "professor_name": professor,
-        "time_in": ti,
+        "student_email": place["studentEmail"],
+        "comlab_id": place["comlabId"],
+        "comlab_label": place["comlabLabel"],
+        "workstation_label": place["workstationLabel"],
+        "professor_name": place["professorName"],
+        "time_in": time_in,
         "last_seen_at": now,
         "updated_at": now,
+        "client_op_id": op_id,
     }
-    if class_id is not None:
-        payload["class_id"] = class_id
-    url = f"{SUPABASE_URL}/rest/v1/{ATT_TABLE}"
-    _http_json("POST", url, payload=payload, headers=_headers("return=minimal"))
-    return {"ok": True}
+    if place["classId"] is not None:
+        payload["class_id"] = place["classId"]
+    added = _http_json(
+        "POST",
+        f"{SUPABASE_URL}/rest/v1/{ATT_TABLE}?on_conflict=client_op_id",
+        payload=payload,
+        headers=_headers("resolution=ignore-duplicates,return=representation"),
+    ) or []
+    if not added:
+        return False
+    # A re-login on the same PC ends the earlier session there. A session on a different PC stays open,
+    # so the same account on two machines is visible instead of silently ending the first one.
+    q = (
+        f"student_email=eq.{_safe_eq(place['studentEmail'])}&comlab_id=eq.{_safe_eq(place['comlabId'])}"
+        f"&workstation_label=eq.{_safe_eq(place['workstationLabel'])}&time_out=is.null&id=neq.{int(added[0]['id'])}"
+    )
+    _http_json("PATCH", f"{SUPABASE_URL}/rest/v1/{ATT_TABLE}?{q}", payload={"time_out": now, "updated_at": now, "last_seen_at": now}, headers=_headers("return=minimal"))
+    return True
 
 
-def _op_attendance_check_out(body: dict):
-    student_email = str(body.get("studentEmail") or body.get("student_email") or "").strip()
-    comlab_id = str(body.get("comlabId") or body.get("comlab_id") or "").strip()
-    if not student_email:
-        return {"ok": False, "error": "studentEmail required"}
-    se = _safe_eq(student_email)
-    now = _now_iso()
-    if comlab_id:
-        cid = _safe_eq(comlab_id)
-        q = f"student_email=eq.{se}&comlab_id=eq.{cid}&time_out=is.null"
+def _op_id(body, email, time_in):
+    """The caller's operation id, or one derived from the check-in itself: the same student and time-in is the same check-in."""
+    given = str(body.get("opId") or "").strip()[:80]
+    return given or hashlib.sha256(f"{email.lower()}|{time_in}".encode("utf-8")).hexdigest()[:40]
+
+
+def _op_attendance_check_in(body: dict, ctx):
+    place = _bound_attendance(body, ctx)
+    if place is None:
+        return {"ok": False, "error": "forbidden"}
+    if not place["studentEmail"] or not place["comlabId"]:
+        return {"ok": False, "error": "studentEmail and comlabId required"}
+    if ctx["role"] == "admin":
+        time_in = _to_iso(body.get("timeIn") or body.get("time_in"))
     else:
-        q = f"student_email=eq.{se}&time_out=is.null"
-    # A replayed check-out (recorded while offline) names its own session and the time the student
-    # actually left, so it neither closes a newer session nor stamps the time it finally got through.
-    time_in = _iso_bound(body.get("timeIn"))
-    if time_in:
-        q += f"&time_in=eq.{parse.quote(time_in, safe='')}"
-    left_at = _iso_bound(body.get("timeOut"))
-    stamp = left_at if left_at and left_at <= now else now
-    url = f"{SUPABASE_URL}/rest/v1/{ATT_TABLE}?{q}"
-    payload = {"time_out": stamp, "updated_at": now}
-    _http_json("PATCH", url, payload=payload, headers=_headers("return=minimal"))
+        # Not earlier than the sign-in, so arriving late cannot be written as arriving on time.
+        time_in = _within(body.get("timeIn") or body.get("time_in"), float(ctx["claims"].get("iat", 0)), time.time())
+    added = _attendance_add(place, time_in, _op_id(body, place["studentEmail"], time_in))
+    return {"ok": True} if added else {"ok": True, "duplicate": True}
+
+
+def _op_attendance_replay(body: dict):
+    """
+    Uploads a session a PC recorded while it could not reach the cloud, usually after the session ended.
+    The shared key alone proves nothing, so the row must come with the session token it was recorded
+    under, and is held to that session: its person, class, lab and PC, and times inside the token's life.
+    """
+    row, token = body.get("row"), str(body.get("token") or "").strip()
+    if not isinstance(row, dict) or not token:
+        return {"ok": False, "error": "invalid_request"}
+    if not RUNA_TOKEN_SECRET:
+        return {"ok": False, "error": "server_not_configured"}
+    # Time 0 checks the signature and shape; the expiry is enforced by holding the times inside it.
+    claims, _why = _verify_token(token, RUNA_TOKEN_SECRET, 0)
+    if claims is None or claims.get("role") != "student":
+        return {"ok": False, "error": "forbidden"}
+    now = time.time()
+    issued, expires = float(claims.get("iat", 0)), float(claims.get("exp", 0))
+    if expires < now - LATE_INSERT_MAX_AGE_DAYS * 86400:
+        return {"ok": False, "error": "forbidden"}
+    place = _bound_attendance(row, {"role": "student", "user": claims["sub"].strip().lower(), "claims": claims})
+    if place is None:
+        return {"ok": False, "error": "forbidden"}
+    last = min(expires, now)
+    time_in = _within(row.get("timeIn"), issued, last)
+    op_id = _op_id(row, place["studentEmail"], time_in)
+    added = _attendance_add(place, time_in, op_id)
+    if row.get("timeOut"):
+        left = _within(row.get("timeOut"), datetime.fromisoformat(time_in).timestamp(), last)
+        _http_json(
+            "PATCH",
+            f"{SUPABASE_URL}/rest/v1/{ATT_TABLE}?client_op_id=eq.{_safe_eq(op_id)}&time_out=is.null",
+            payload={"time_out": left, "updated_at": _now_iso()},
+            headers=_headers("return=minimal"),
+        )
+    return {"ok": True} if added else {"ok": True, "duplicate": True}
+
+
+def _open_rows_filter(place, ctx):
+    """This person's open sessions: for a student, only the one on the PC the session was issued for."""
+    q = f"student_email=eq.{_safe_eq(place['studentEmail'])}&time_out=is.null"
+    if place["comlabId"]:
+        q += f"&comlab_id=eq.{_safe_eq(place['comlabId'])}"
+    if ctx["role"] != "admin":
+        q += f"&workstation_label=eq.{_safe_eq(place['workstationLabel'])}"
+    return q
+
+
+def _op_attendance_check_out(body: dict, ctx):
+    place = _bound_attendance(body, ctx)
+    if place is None:
+        return {"ok": False, "error": "forbidden"}
+    if not place["studentEmail"]:
+        return {"ok": False, "error": "studentEmail required"}
+    now = _now_iso()
+    q = _open_rows_filter(place, ctx)
+    stamp = now
+    # An administrator's correction may name one session and when the person really left.
+    if ctx["role"] == "admin":
+        time_in = _iso_bound(body.get("timeIn"))
+        if time_in:
+            q += f"&time_in=eq.{parse.quote(time_in, safe='')}"
+        left_at = _iso_bound(body.get("timeOut"))
+        stamp = left_at if left_at and left_at <= now else now
+    _http_json("PATCH", f"{SUPABASE_URL}/rest/v1/{ATT_TABLE}?{q}", payload={"time_out": stamp, "updated_at": now}, headers=_headers("return=minimal"))
     return {"ok": True}
 
 
@@ -624,15 +713,15 @@ def _op_attendance_list(body: dict):
     return {"ok": True, "rows": normalized}
 
 
-def _op_attendance_touch(body: dict):
+def _op_attendance_touch(body: dict, ctx):
     """Heartbeat: bump last_seen_at on this student's open session."""
-    student_email = str(body.get("studentEmail") or body.get("student_email") or "").strip()
-    if not student_email:
+    place = _bound_attendance(body, ctx)
+    if place is None:
+        return {"ok": False, "error": "forbidden"}
+    if not place["studentEmail"]:
         return {"ok": False, "error": "studentEmail required"}
-    se = _safe_eq(student_email)
     now = _now_iso()
-    q = f"student_email=eq.{se}&time_out=is.null"
-    url = f"{SUPABASE_URL}/rest/v1/{ATT_TABLE}?{q}"
+    url = f"{SUPABASE_URL}/rest/v1/{ATT_TABLE}?{_open_rows_filter(place, ctx)}"
     _http_json("PATCH", url, payload={"last_seen_at": now, "updated_at": now}, headers=_headers("return=minimal"))
     return {"ok": True}
 
@@ -705,6 +794,14 @@ def _op_class_list(body: dict, ctx=None):
     parts = [("select", "*"), ("order", "start_time.asc")]
     prof = str(body.get("professorEmail") or "").strip()
     comlab_id = str(body.get("comlabId") or "").strip()
+    role = (ctx or {}).get("role")
+    # Only an administrator browses every class: a professor gets their own, a student their session's lab.
+    if role == "professor":
+        prof = ctx["user"]
+    elif role == "student":
+        prof, comlab_id = "", str((ctx.get("claims") or {}).get("lab") or "")
+        if not comlab_id:
+            return {"ok": True, "rows": []}
     if prof:
         parts.append(("professor_email", f"eq.{prof.lower()}"))
     if comlab_id:
@@ -837,7 +934,7 @@ def _op_roster_list(body: dict):
     }
 
 
-def _op_roster_replace(body: dict):
+def _op_roster_replace(body: dict, ctx):
     """Replace a class roster with the given rows (deduplicated by email)."""
     class_id = _opt_int(body.get("classId"))
     rows = body.get("rows")
@@ -866,6 +963,7 @@ def _op_roster_replace(body: dict):
     _http_json("DELETE", del_url, headers=_headers("return=minimal"))
     if payload:
         _http_json("POST", f"{SUPABASE_URL}/rest/v1/{ROSTER_TABLE}", payload=payload, headers=_headers("return=minimal"))
+    _audit(ctx, "roster_replaced", {"classId": class_id, "count": len(payload)}, "medium")
     return {"ok": True, "count": len(payload)}
 
 
@@ -1223,13 +1321,6 @@ def _op_retention_sweep(body, ctx):
     return {"ok": True, "cutoff": cutoff, "counts": counts}
 
 
-def _guard_attendance_email(body, ctx):
-    email = body.get("studentEmail") or body.get("student_email")
-    if not _student_is_self(ctx, email):
-        return {"ok": False, "error": "forbidden"}
-    return None
-
-
 def _guard_attendance_list(body, ctx):
     if ctx["role"] != "professor":
         return None
@@ -1280,9 +1371,7 @@ def lambda_handler(event, _context):
         _ensure_config()
 
         refused = None
-        if op in ("attendance_check_in", "attendance_check_out", "attendance_touch"):
-            refused = _guard_attendance_email(body, ctx)
-        elif op == "attendance_list":
+        if op == "attendance_list":
             refused = _guard_attendance_list(body, ctx)
         elif op == "class_upsert":
             refused = _guard_class_upsert(body, ctx)
@@ -1306,13 +1395,15 @@ def lambda_handler(event, _context):
         elif op == "audit_for_users":
             result = _op_audit_for_users(body, ctx)
         elif op == "attendance_check_in":
-            result = _op_attendance_check_in(body)
+            result = _op_attendance_check_in(body, ctx)
+        elif op == "attendance_replay":
+            result = _op_attendance_replay(body)
         elif op == "attendance_check_out":
-            result = _op_attendance_check_out(body)
+            result = _op_attendance_check_out(body, ctx)
         elif op == "attendance_list":
             result = _op_attendance_list(body)
         elif op == "attendance_touch":
-            result = _op_attendance_touch(body)
+            result = _op_attendance_touch(body, ctx)
         elif op == "attendance_close_stale":
             result = _op_attendance_close_stale(body)
         elif op == "class_list":
@@ -1324,7 +1415,7 @@ def lambda_handler(event, _context):
         elif op == "roster_list":
             result = _op_roster_list(body)
         elif op == "roster_replace":
-            result = _op_roster_replace(body)
+            result = _op_roster_replace(body, ctx)
         elif op == "class_exception_add":
             result = _op_class_exception_add(body, ctx)
         elif op == "class_exception_remove":
@@ -1348,4 +1439,6 @@ def lambda_handler(event, _context):
         status = 403 if result.get("error") == "forbidden" else 200
         return _resp(status, result)
     except Exception as e:
-        return _resp(500, {"ok": False, "error": str(e)})
+        # The detail goes to the log, not the caller: it can name tables, columns and the database host.
+        print(f"[{op if 'op' in locals() else 'request'}] failed: {e}")
+        return _resp(500, {"ok": False, "error": "server_error"})

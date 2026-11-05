@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { recordViewer, visibleAuditRows, visibleQueueRows, mayMergeLocalAttendance } = require("../dist-electron/electron/recordAccess.js");
+const { recordViewer, visibleAuditRows, visibleCachedClasses, visibleQueueRows, mayMergeLocalAttendance } = require("../dist-electron/electron/recordAccess.js");
 
 let passed = 0;
 let failed = 0;
@@ -69,6 +69,15 @@ test("local attendance: administrators always, a professor only once the cloud p
   assert.equal(mayMergeLocalAttendance(professor, false), false);
   assert.equal(mayMergeLocalAttendance(professor, true), true);
   assert.equal(mayMergeLocalAttendance(student, true), false);
+});
+
+test("an administrator's cached class listing is not shown to anyone else offline", () => {
+  const rows = [{ id: 1, comlabId: "08", professorEmail: "a@x.ph" }, { id: 2, comlabId: "09", professorEmail: "b@x.ph" }];
+  const ids = (who) => visibleCachedClasses(who, rows, "08").map((r) => r.id);
+  assert.deepEqual(ids({ userId: "s@x.ph", role: "student" }), [1]);
+  assert.deepEqual(ids({ userId: "B@X.PH", role: "professor" }), [2]);
+  assert.deepEqual(ids({ userId: "stranger@x.ph", role: "professor" }), []);
+  assert.deepEqual(ids({ userId: "it@x.ph", role: "admin" }), [1, 2]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -2,7 +2,7 @@
  * Release-candidate checks and manifest. Run by `npm run build:win`.
  *
  *   node --no-warnings scripts/release_manifest.mjs --preflight   before building: source must be committed
- *   node --no-warnings scripts/release_manifest.mjs release/rc    after packaging: proves what was packaged
+ *   node --no-warnings scripts/release_manifest.mjs release/rc-<version>    after packaging: proves what was packaged
  *
  * After packaging it refuses unless the packaged sidecar and main process are byte-for-byte the ones just
  * built and verified, then writes release-manifest.json and SHA256SUMS.txt. It records hashes only: never
@@ -35,7 +35,7 @@ export function sourceState(root = ROOT) {
 }
 
 /** Problems with a packaged folder, as plain sentences; empty means it is the build that was verified. */
-export function packagedProblems(outDir, root = ROOT, asar = require("@electron/asar")) {
+export async function packagedProblems(outDir, root = ROOT, asar = require("@electron/asar"), readFuses = packagedFuses) {
   const problems = [];
   const unpacked = path.join(outDir, "win-unpacked", "resources");
   const builtSidecar = path.join(root, "python-service", "service");
@@ -56,10 +56,35 @@ export function packagedProblems(outDir, root = ROOT, asar = require("@electron/
     problems.push("the packaged main process is not the one just built");
   }
   if (!list.some((f) => f.endsWith("runa.config.json"))) problems.push("the package has no built-in configuration");
+  const packed = JSON.parse(asar.extractFile(archive, "package.json").toString("utf8"));
+  if ("runaTestHarness" in packed) problems.push("this is the test build, which accepts debugging switches");
+  if (packed.version !== JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version) problems.push("the packaged version is not this source's version");
+  const fuses = await readFuses(outDir);
+  for (const [name, wanted] of Object.entries(REQUIRED_FUSES)) {
+    if (fuses[name] !== wanted) problems.push(`fuse ${name} should be ${wanted ? "on" : "off"}`);
+  }
   return problems;
 }
 
-export function buildManifest(outDir, root = ROOT) {
+/** Off: ways to run the binary as something else. On: only the checked app.asar may load. */
+export const REQUIRED_FUSES = {
+  RunAsNode: false,
+  EnableNodeOptionsEnvironmentVariable: false,
+  EnableNodeCliInspectArguments: false,
+  EnableEmbeddedAsarIntegrityValidation: true,
+  OnlyLoadAppFromAsar: true,
+};
+
+const FUSE_ON = 49; // the byte "1" in the binary's fuse wire; the package does not export this
+
+export async function packagedFuses(outDir) {
+  const { FuseV1Options, getCurrentFuseWire } = require("@electron/fuses");
+  const exe = readdirSync(path.join(outDir, "win-unpacked")).find((f) => f.toLowerCase().endsWith(".exe"));
+  const wire = await getCurrentFuseWire(path.join(outDir, "win-unpacked", exe));
+  return Object.fromEntries(Object.keys(REQUIRED_FUSES).map((name) => [name, wire[FuseV1Options[name]] === FUSE_ON]));
+}
+
+export async function buildManifest(outDir, root = ROOT, readFuses = packagedFuses) {
   const unpacked = path.join(outDir, "win-unpacked", "resources");
   const exes = readdirSync(outDir).filter((f) => f.toLowerCase().endsWith(".exe"));
   if (exes.length !== 1) throw new Error(`expected one exe in ${outDir}, found ${exes.length}`);
@@ -69,7 +94,9 @@ export function buildManifest(outDir, root = ROOT) {
   const lambdaDir = path.join(root, "aws", "lambda");
   return {
     generatedAt: new Date().toISOString(),
-    app: { name: pkg.name, packageVersion: pkg.version },
+    app: { name: pkg.name, version: pkg.version },
+    packaging: "NSIS per-user installer: no administrator rights, installs under %LOCALAPPDATA%\\Programs",
+    fuses: await readFuses(outDir),
     git: { commit, sourceClean },
     tools: { node: process.version, electron: version("electron"), electronBuilder: version("electron-builder") },
     sidecar: JSON.parse(readFileSync(path.join(unpacked, "python-service", "service", "BUILD_INFO.json"), "utf8")),
@@ -83,7 +110,7 @@ export function buildManifest(outDir, root = ROOT) {
   };
 }
 
-function main(args) {
+async function main(args) {
   if (args[0] === "--preflight") {
     const { commit, sourceClean, dirty } = sourceState();
     if (!sourceClean) {
@@ -93,17 +120,21 @@ function main(args) {
     console.log(`source is committed at ${commit}`);
     return 0;
   }
-  const outDir = path.resolve(args[0] ?? "release/rc");
-  const problems = packagedProblems(outDir);
+  if (!args[0]) {
+    console.error("usage: release_manifest.mjs --preflight | <release folder>");
+    return 1;
+  }
+  const outDir = path.resolve(args[0]);
+  const problems = await packagedProblems(outDir);
   if (problems.length > 0) {
     console.error(`\nThis package must not be distributed:\n  ${problems.join("\n  ")}\n`);
     return 1;
   }
-  const manifest = buildManifest(outDir);
+  const manifest = await buildManifest(outDir);
   writeFileSync(path.join(outDir, "release-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   writeFileSync(path.join(outDir, "SHA256SUMS.txt"), `${manifest.files.exe.sha256} *${manifest.files.exe.name}\n`);
   console.log(`manifest written for ${manifest.files.exe.name}\ncommit  ${manifest.git.commit}\nsha256  ${manifest.files.exe.sha256}`);
   return 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exit(main(process.argv.slice(2)));
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exit(await main(process.argv.slice(2)));

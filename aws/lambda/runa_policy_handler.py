@@ -21,11 +21,17 @@ ROSTER_TABLE = "class_roster"
 FAILURE_TABLE = "auth_failures"
 # 6 characters, no I, L, O, 0 or 1. Must match CLASS_CODE_RE in runa_audit_handler.py.
 CLASS_CODE_RE = re.compile(r"^[ABCDEFGHJKMNPQRSTUVWXYZ2-9]{6}$")
-# Failed sign-ins allowed per window. A lab shares one public address, hence the generous per-address limit.
+# Failed sign-ins allowed per window. All the labs share one public address, so the address alone is a
+# poor key: a class's typing mistakes would lock out the other lab and the administrator. Code guesses
+# are counted per lab with a higher ceiling for the whole address, a wrong name on a real code is counted
+# against that code, and the administrator's attempts are counted apart from everyone else's.
 FAIL_WINDOW_MIN = 10
-FAIL_LIMIT_IP = 40
+FAIL_LIMIT_LAB = 40
+FAIL_LIMIT_IP = 150
 FAIL_LIMIT_ID = 8
+FAIL_LIMIT_CODE = 60
 FAIL_LIMIT_ADMIN = 5
+FAIL_LIMIT_ADMIN_ALL = 30
 ADOPTION_TABLE = "policy_adoption"
 # Must match BehaviorId in src/app/constants/policyMapping.ts (checked by test_auth.py).
 BEHAVIOR_IDS = (
@@ -157,7 +163,7 @@ def _authorize(event, op, op_roles, now=None):
     keys = [k.strip() for k in RUNA_API_KEY.split(",") if k.strip()]
     if not keys:
         if ALLOW_UNAUTHENTICATED:  # local experiments only
-            return {"role": h.get("x-runa-role", "admin").strip().lower(), "user": h.get("x-runa-user", "").strip().lower(), "name": ""}, None
+            return {"role": h.get("x-runa-role", "admin").strip().lower(), "user": h.get("x-runa-user", "").strip().lower(), "name": "", "claims": {}}, None
         return None, (500, "server_not_configured")
     supplied = h.get("x-runa-key", "").encode("utf-8")
     # Every key is compared, so the time taken does not reveal which one matched.
@@ -170,9 +176,9 @@ def _authorize(event, op, op_roles, now=None):
         claims, why = _verify_token(token, RUNA_TOKEN_SECRET, now if now is not None else time.time())
         if claims is None:
             return None, (401, "session_expired" if why == "expired" else "unauthorized")
-        ctx = {"role": claims["role"], "user": claims["sub"].strip().lower(), "name": str(claims.get("name") or "")}
+        ctx = {"role": claims["role"], "user": claims["sub"].strip().lower(), "name": str(claims.get("name") or ""), "claims": claims}
     else:
-        ctx = {"role": "system", "user": "", "name": ""}
+        ctx = {"role": "system", "user": "", "name": "", "claims": {}}
     allowed = op_roles.get(op)
     if allowed is None:
         return None, (400, "unsupported_op")
@@ -285,7 +291,12 @@ def _op_list_domains():
         if d and d not in seen:
             seen.add(d)
             domains.append(d)
-    return {"ok": True, "domains": domains}
+    return {"ok": True, "domains": domains, "version": _policy_version(domains)}
+
+
+def _policy_version(domains):
+    """A short name for this exact blocklist, so a PC can report which one it holds."""
+    return hashlib.sha256("\n".join(sorted(domains)).encode("utf-8")).hexdigest()[:12]
 
 
 def _op_upsert_domain(domain):
@@ -413,8 +424,9 @@ def _op_delete_domain(domain):
     if not d:
         return {"ok": False, "error": "invalid_domain"}
     url = f"{SUPABASE_URL}/rest/v1/{TABLE}?domain=eq.{parse.quote(d, safe='')}"
-    _http_json("DELETE", url, headers=_headers("return=minimal"))
-    return {"ok": True, "domain": d}
+    gone = _http_json("DELETE", url, headers=_headers("return=representation")) or []
+    # "Removed" must mean a row went away: a domain that was not listed is not a success to report.
+    return {"ok": True, "domain": d, "removed": len(gone)} if gone else {"ok": False, "error": "domain_not_listed"}
 
 
 def _normalize_adoption_row(row):
@@ -453,8 +465,11 @@ SCHEMA_CHECKS = (
     (9, "stations", ("auto_start", "kiosk", "lock_until_sign_in", "machine_guid", "guid_changed_at")),
     (11, "classes", ("join_code", "faculty_code")),
     (11, "auth_failures", ("id", "bucket", "at")),
+    (12, "lab_attendance_sessions", ("client_op_id",)),
+    (12, "audit_log", ("client_op_id",)),
+    (12, "stations", ("policy_version", "policy_seen_at")),
 )
-LATEST_MIGRATION = 11
+LATEST_MIGRATION = 12
 
 
 def _op_schema_status():
@@ -521,10 +536,11 @@ def _check_google_claims(info, nonce, now):
     return None
 
 
-def _issue_session(email, role, name, hours, now=None):
+def _issue_session(email, role, name, hours, now=None, place=None):
+    """`place` is what the session is bound to (lab, PC, class); the audit Lambda holds attendance to it."""
     now = int(now if now is not None else time.time())
     exp = now + int(hours * 3600)
-    token = _sign_token({"sub": email, "role": role, "name": name, "iat": now, "exp": exp}, RUNA_TOKEN_SECRET)
+    token = _sign_token({"sub": email, "role": role, "name": name, "iat": now, "exp": exp, **(place or {})}, RUNA_TOKEN_SECRET)
     return {
         "ok": True,
         "token": token,
@@ -579,8 +595,12 @@ def _op_auth_google(body):
     else:
         role, name = "student", google_name
 
-    hours = STUDENT_TOKEN_HOURS if role == "student" else STAFF_TOKEN_HOURS
-    return _issue_session(email, role, name, hours)
+    if role != "student":
+        return _issue_session(email, role, name, STAFF_TOKEN_HOURS)
+    place, problem = _student_place(body, str(body.get("comlabId") or "").strip())
+    if problem:
+        return {"ok": False, "error": problem}
+    return _issue_session(email, role, name, STUDENT_TOKEN_HOURS, place=place)
 
 
 def _op_auth_code(body, ip=""):
@@ -596,7 +616,7 @@ def _op_auth_code(body, ip=""):
     code = str(body.get("code") or "").strip().upper()
     comlab = str(body.get("comlabId") or "").strip()
     identity = str(body.get("identity") or "").strip().lower()[:120]
-    buckets = _attempt_buckets(ip, *([(f"id:{identity}", FAIL_LIMIT_ID)] if identity else []))
+    buckets = _code_buckets(ip, comlab, identity)
     if _throttled(buckets):
         return {"ok": False, "error": "too_many_attempts"}
     if not re.fullmatch(r"[0-9A-F]{6}", code):
@@ -624,6 +644,9 @@ def _op_auth_code(body, ip=""):
         used = int(row.get("used_count") or 0)
         if used >= int(row.get("max_uses") or 1):
             return {"ok": False, "error": "code_used_up"}
+        place, problem = _student_place(body, comlab)
+        if problem:
+            return {"ok": False, "error": problem}
         # Compare-and-set so two PCs redeeming the last use at once cannot both succeed.
         claimed = _http_json(
             "PATCH",
@@ -636,10 +659,10 @@ def _op_auth_code(body, ip=""):
             hours = min(GUEST_TOKEN_HOURS, max(0.0, (expires - now) / 3600.0))
             if identity:
                 name = str(body.get("name") or "").strip()[:80] or identity.split("@")[0]
-                resp = _issue_session(identity, "student", name, hours, now)
+                resp = _issue_session(identity, "student", name, hours, now, place)
                 resp["openLab"] = True
                 return resp
-            return _issue_session(f"guest-{code}-{used + 1}@runa.access", "student", "Visitor", hours, now)
+            return _issue_session(f"guest-{code}-{used + 1}@runa.access", "student", "Visitor", hours, now, place)
     return {"ok": False, "error": "code_busy"}
 
 
@@ -651,29 +674,65 @@ def _op_auth_code(body, ip=""):
 # while the class is in session, and the session ends when the class does.
 
 
-def _failure_count(bucket):
+def _failure_counts(names):
+    """Recent failures per bucket, in one read: this runs on every sign-in."""
     since = (datetime.now(timezone.utc) - timedelta(minutes=FAIL_WINDOW_MIN)).isoformat()
-    q = parse.urlencode({"select": "id", "bucket": f"eq.{bucket}", "at": f"gte.{since}", "limit": "100"})
-    return len(_http_json("GET", f"{SUPABASE_URL}/rest/v1/{FAILURE_TABLE}?{q}", headers=_headers()) or [])
+    quoted = ",".join(f'"{n}"' for n in names)
+    q = parse.urlencode({"select": "bucket", "bucket": f"in.({quoted})", "at": f"gte.{since}", "limit": "1000"})
+    counts = {}
+    for row in _http_json("GET", f"{SUPABASE_URL}/rest/v1/{FAILURE_TABLE}?{q}", headers=_headers()) or []:
+        counts[row.get("bucket")] = counts.get(row.get("bucket"), 0) + 1
+    return counts
 
 
 def _throttled(buckets):
     """True if any (bucket, limit) has had that many failures recently."""
-    return any(_failure_count(b) >= limit for b, limit in buckets)
+    if not buckets:
+        return False
+    counts = _failure_counts([b for b, _limit in buckets])
+    return any(counts.get(b, 0) >= limit for b, limit in buckets)
 
 
 def _record_failure(buckets):
-    for bucket, _limit in buckets:
-        try:
-            _http_json("POST", f"{SUPABASE_URL}/rest/v1/{FAILURE_TABLE}", payload={"bucket": bucket}, headers=_headers("return=minimal"))
-        except RuntimeError:
-            pass  # failing to record must not turn a refusal into a crash
+    if not buckets:
+        return
+    try:
+        _http_json("POST", f"{SUPABASE_URL}/rest/v1/{FAILURE_TABLE}", payload=[{"bucket": b} for b, _limit in buckets], headers=_headers("return=minimal"))
+    except RuntimeError:
+        pass  # failing to record must not turn a refusal into a crash
 
 
-def _attempt_buckets(ip, *extra):
-    out = [(f"ip:{ip}", FAIL_LIMIT_IP)] if ip else []
-    out.extend(extra)
+def _bucket_part(text):
+    """Bucket names go inside a quoted filter, so they keep only what an address or code contains."""
+    return re.sub(r"[^a-z0-9@._%+\-]", "", str(text or "").lower())[:120]
+
+
+def _code_buckets(ip, comlab, identity=""):
+    """Where a wrong code counts: this lab behind this address, the whole address, and the identity typed."""
+    lab = comlab if comlab in STATION_COMLABS else "none"
+    out = [(f"ip:{ip}", FAIL_LIMIT_IP), (f"ip:{ip}:lab:{lab}", FAIL_LIMIT_LAB)] if ip else []
+    if identity:
+        out.append((f"id:{_bucket_part(identity)}", FAIL_LIMIT_ID))
     return out
+
+
+def _student_place(body, comlab):
+    """
+    What a student session is bound to, from the station table rather than the request: (place, None), or
+    (None, reason) if this PC is not assigned to this lab. The hostname and hardware id are still reported
+    by the PC, so this keeps honest PCs consistent; it does not prove which machine is really calling.
+    """
+    host = _clean_hostname(body.get("hostname"))
+    station = _station_by_host(host) if host else None
+    if not station or not station.get("assigned_at"):
+        return None, "unassigned_pc"
+    if str(station.get("comlab_id")) != comlab:
+        return None, "wrong_lab"
+    guid = str(body.get("machineGuid") or "").strip()[:64]
+    known = str(station.get("machine_guid") or "")
+    if guid and known and guid != known:
+        return None, "station_conflict"
+    return {"lab": comlab, "ws": str(station.get("pc_label") or "")}, None
 
 
 def _class_exceptions(class_id):
@@ -703,8 +762,11 @@ def _op_auth_class_code(body, ip=""):
     code = str(body.get("code") or "").strip().upper()
     identity = str(body.get("identity") or "").strip().lower()[:120]
     comlab = str(body.get("comlabId") or "").strip()
-    buckets = _attempt_buckets(ip, *([(f"id:{identity}", FAIL_LIMIT_ID)] if identity else []))
-    if _throttled(buckets):
+    buckets = _code_buckets(ip, comlab, identity)
+    # A wrong name on a real code is one student's typing mistake, not a code guess: it counts against
+    # that code and that identity, so it never adds to what the whole lab shares.
+    per_code = [(f"code:{_bucket_part(code)}", FAIL_LIMIT_CODE)]
+    if _throttled(buckets + per_code):
         return {"ok": False, "error": "too_many_attempts"}
     if not CLASS_CODE_RE.match(code):
         _record_failure(buckets)
@@ -730,6 +792,9 @@ def _op_auth_class_code(body, ip=""):
 
     if str(cls.get("comlab_id")) != comlab:
         return {"ok": False, "error": "wrong_lab"}
+    place, problem = _student_place(body, comlab)
+    if problem:
+        return {"ok": False, "error": problem}
     left = _minutes_left(cls, _class_exceptions(cls["id"]), _local_now())
     if left is None:
         return {"ok": False, "error": "class_not_in_session"}
@@ -747,7 +812,7 @@ def _op_auth_class_code(body, ip=""):
         email = identity
         name = str(body.get("name") or "").strip()[:80] or email.split("@")[0]
     else:
-        _record_failure(buckets)
+        _record_failure([b for b in buckets if b[0].startswith("id:")] + per_code)
         return {"ok": False, "error": "not_on_roster"}
 
     account = _account_row(email)
@@ -755,7 +820,8 @@ def _op_auth_class_code(body, ip=""):
         return {"ok": False, "error": "account_disabled"}
     # The session ends shortly after the class does.
     hours = min(STUDENT_TOKEN_HOURS, (left + 30) / 60.0)
-    resp = _issue_session(email, "student", name, hours)
+    place.update({"cid": cls["id"], "prof": str(cls.get("professor_name") or "")})
+    resp = _issue_session(email, "student", name, hours, place=place)
     resp.update({"classId": cls["id"], "className": label, "onRoster": bool(entry)})
     return resp
 
@@ -767,7 +833,11 @@ def _op_auth_admin(body, ip=""):
     if not ADMIN_PASSPHRASE:
         return {"ok": False, "error": "admin_not_configured"}
     email = str(body.get("email") or "").strip().lower()[:120]
-    buckets = _attempt_buckets(ip, (f"admin:{email}", FAIL_LIMIT_ADMIN))
+    # Counted per PC, then per address across all PCs: a student guessing at their own PC does not lock
+    # the administrator out at theirs, and nobody gets more than the overall limit by changing PCs.
+    machine = _bucket_part(body.get("hostname")) or ip
+    who = _bucket_part(email)
+    buckets = [(f"admin:{who}:{machine}", FAIL_LIMIT_ADMIN), (f"admin:{who}", FAIL_LIMIT_ADMIN_ALL)]
     if _throttled(buckets):
         return {"ok": False, "error": "too_many_attempts"}
     supplied = hashlib.sha256(str(body.get("passphrase") or "").encode("utf-8")).digest()
@@ -1041,6 +1111,8 @@ def _normalize_station_row(row):
         "lockUntilSignIn": bool(row.get("lock_until_sign_in")),
         "machineGuid": str(row.get("machine_guid") or ""),
         "guidChangedAt": _iso_to_ms(row.get("guid_changed_at")),
+        "policyVersion": str(row.get("policy_version") or ""),
+        "policySeenAt": _iso_to_ms(row.get("policy_seen_at")),
     }
 
 
@@ -1055,14 +1127,23 @@ def _station_by_host(host):
     return rows[0] if rows else None
 
 
-def _touch_station(host, row, guid, now):
-    """Record that the machine is on. A different Windows MachineGuid under the same hostname is flagged."""
-    patch = {"last_seen_at": now}
+def _touch_station(host, row, guid, now, policy_version=""):
+    """
+    Record that the machine is on. A different Windows MachineGuid under the same hostname is flagged. An
+    assigned station stays bound to the machine it was assigned to: a cloned hostname must not take over
+    its label or look like it is online, so only the flag is written until an administrator releases it.
+    """
     previous = str(row.get("machine_guid") or "")
-    if guid and guid != previous:
-        patch["machine_guid"] = guid
-        if previous:  # first sighting is not a change; a replacement is
-            patch["guid_changed_at"] = now
+    if guid and previous and guid != previous and row.get("assigned_at"):
+        patch = {"guid_changed_at": now}
+    else:
+        patch = {"last_seen_at": now}
+        if guid and guid != previous:
+            patch["machine_guid"] = guid
+            if previous:  # first sighting is not a change; a replacement is
+                patch["guid_changed_at"] = now
+        if policy_version:
+            patch.update({"policy_version": policy_version[:40], "policy_seen_at": now})
     _http_json(
         "PATCH",
         f"{SUPABASE_URL}/rest/v1/{STATION_TABLE}?hostname=eq.{parse.quote(host, safe='')}",
@@ -1104,16 +1185,17 @@ def _op_station_get(body):
         return {"ok": False, "error": "hostname required"}
     row = _station_by_host(host)
     if row:
-        # Each PC asks for its assignment every minute, so this doubles as its "I am on" signal
-        # that the monitoring view uses to tell a powered-on PC from an offline one.
-        row = _touch_station(host, row, str(body.get("machineGuid") or "").strip()[:64], datetime.now(timezone.utc).isoformat())
+        # Each PC asks for its assignment every two minutes, so this doubles as its "I am on" signal
+        # that the monitoring view uses to tell a powered-on PC from an offline one, and carries the
+        # blocklist version it holds, so a stored policy can be told from one a PC has received.
+        row = _touch_station(host, row, str(body.get("machineGuid") or "").strip()[:64], datetime.now(timezone.utc).isoformat(), str(body.get("policyVersion") or "").strip())
     return {"ok": True, "station": _normalize_station_row(row) if row else None}
 
 
 def _op_station_list():
     q = parse.urlencode({"select": "*", "order": "comlab_id.asc,pc_label.asc"})
     rows = _http_json("GET", f"{SUPABASE_URL}/rest/v1/{STATION_TABLE}?{q}", headers=_headers()) or []
-    return {"ok": True, "stations": [_normalize_station_row(r) for r in rows]}
+    return {"ok": True, "stations": [_normalize_station_row(r) for r in rows], "policyVersion": _op_list_domains()["version"]}
 
 
 def _op_station_set(body, ctx=None):
@@ -1147,14 +1229,21 @@ def _op_station_set(body, ctx=None):
         "pc_label": label,
         "assigned_by": str((ctx or {}).get("user") or body.get("assignedBy") or "")[:200],
         "assigned_at": now,
-        "last_seen_at": now,
+        "guid_changed_at": None,  # assigning is the administrator accepting the machine as it is now
     }
-    _http_json(
-        "POST",
-        f"{SUPABASE_URL}/rest/v1/{STATION_TABLE}",
-        payload=payload,
-        headers=_headers("resolution=merge-duplicates,return=minimal"),
-    )
+    # last_seen_at is left alone: only the machine itself can say it is on.
+    try:
+        _http_json(
+            "POST",
+            f"{SUPABASE_URL}/rest/v1/{STATION_TABLE}",
+            payload=payload,
+            headers=_headers("resolution=merge-duplicates,return=minimal"),
+        )
+    except RuntimeError as e:
+        # Two administrators assigning the same label at once: the unique index decides.
+        if "uq_stations_assigned_label" not in str(e):
+            raise
+        return {"ok": False, "error": "label_in_use:another PC"}
     return {"ok": True, "station": _normalize_station_row(payload)}
 
 
@@ -1285,4 +1374,6 @@ def lambda_handler(event, _context):
         status = 403 if result.get("error") == "forbidden" else 200
         return _resp(status, result)
     except Exception as e:
-        return _resp(500, {"ok": False, "error": str(e)})
+        # The detail goes to the log, not the caller: it can name tables, columns and the database host.
+        print(f"[{op if 'op' in locals() else 'request'}] failed: {e}")
+        return _resp(500, {"ok": False, "error": "server_error"})

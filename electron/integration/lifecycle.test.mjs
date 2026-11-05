@@ -1,7 +1,7 @@
 /**
  * B-2: a second launch must not end the running student's session or attendance.
  * Mocked integration: the real compiled main process in a fake shell (see README.md). Real Electron and
- * the portable wrapper are covered by realElectron.test.mjs and the packaged smoke test.
+ * the installed package are covered by realElectron.test.mjs and the packaged validation.
  *
  *   npm run build:electron && node --no-warnings electron/integration/lifecycle.test.mjs
  */
@@ -112,10 +112,22 @@ test("source: the lock is taken before the environment, the store or any handler
 });
 
 const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
-test("packaging: each portable launch unpacks to its own folder", () => {
-  // Without this every launch shares one %TEMP% folder, and a second launch deletes the running app's
-  // files and fails before Electron's lock is reached (measured on a packaged test app, 2026-11-06).
-  assert.equal(pkg.build.portable?.unpackDirName, true);
+test("packaging: a per-user install with no elevation, so a launch runs the app directly", () => {
+  // The portable wrapper unpacked about 700 MB on every launch and crashed on simultaneous launches
+  // (0xC0000094) before Electron's lock was reached. An installed exe has no such stage.
+  assert.equal(pkg.build.win.target, "nsis");
+  assert.equal(pkg.build.nsis.perMachine, false);
+  assert.equal(pkg.build.nsis.allowElevation, false);
+  assert.equal(pkg.build.nsis.deleteAppDataOnUninstall, false);
+});
+
+test("a packaged build refuses switches before anything else, and trusts no .env or development mode", () => {
+  const guard = main.indexOf("refusedLaunchArgs(");
+  assert.ok(guard > 0 && guard < main.indexOf("requestSingleInstanceLock"), "refused before the lock");
+  assert.match(main, /if \(refusedArgs\.length > 0\) app\.exit\(1\);/);
+  assert.match(main, /const IS_DEV = !app\.isPackaged && /);
+  assert.match(main, /function loadRootEnvFile\(\): void \{\s+if \(app\.isPackaged\) return;/);
+  assert.match(main, /!app\.isPackaged && process\.env\.RUNA_ALLOW_UNASSIGNED/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
