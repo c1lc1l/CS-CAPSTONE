@@ -7,12 +7,12 @@ This is the short version for the team: who does what, in what order, and what t
 **Release state: ENGINEERING READY — AWAITING AUTHORIZED FIELD VALIDATION**
 
 - The app is built and tested on the development PC. It has **not** been tested on a lab PC or against the live cloud yet.
-- **The cloud update is approved, but the live cloud has not been updated yet.** Until it is, the new security fixes are not active. **Do not use rc.2 with students before the update:** sign-in would appear to work, but attendance would be lost with no warning.
+- **The live cloud was updated on 2026-11-06.** **Student sign-in now needs rc.2.** On any older build, students are refused as if the PC were not assigned, so replace older builds first. Administrators and professors can still sign in on them.
 - **Do not start any student session until every box in section 2 is ticked.**
 
 | | |
 |---|---|
-| Installer | `PCU Lab Portal Setup 1.0.1-rc.2.exe` |
+| Installer | `PCU.Lab.Portal.Setup.1.0.1-rc.2.exe` (GitHub turned the spaces into dots; the hash is the same) |
 | SHA-256 | `df12f7fa86c14126712961bf265bbead026d9f0962109299fd3bc8a0d37c100f` |
 | Built from commit | `ac0211e` |
 
@@ -36,19 +36,19 @@ Do these in order. Each one depends on the one before.
 - [x] **AWS sign-in.** Done 2026-11-06. The Lambda quota is **400** concurrent executions. Use only the `Marika` profile, never the default one.
 - [ ] **Adviser approval** of two labs instead of four, with the one-lab fallback. The original four-lab requirement stays as it is unless the adviser changes it.
 - [ ] **Researcher approval** of the stop rules and how data is handled. The cloud update itself was approved on 2026-11-06.
-- [ ] **Cloud update**, following the [approval package](RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md) step by step: database first, then the Lambdas. Run the checks in its section 5.
+- [x] **Cloud update.** Done 2026-11-06, except one assistant setting that waits until the lab PCs are on rc.2. Tell the AWS owner when they are. The checks in section 5 of the [approval package](RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md) that need a real PC run with the smoke test.
 - [ ] **ICTC permission** for one lab PC first.
 - [ ] **One-PC smoke test** with the [smoke test sheet](RUNA_LAB_SMOKE_TEST_SHEET.md). Every ★ check must pass.
 - [ ] **Classes and stations** set up by the administrator: one class per lab, roster imported, every PC assigned and showing *online*.
 
 ## 3. Getting the installer
 
-The installer is **not in GitHub**, on purpose: it contains our shared key. Get it from whoever built it, through a private channel. **Never post it publicly.**
+Download `PCU.Lab.Portal.Setup.1.0.1-rc.2.exe` from the private [v1.0.1-rc.2 release](https://github.com/c1lc1l/CS-CAPSTONE/releases/tag/v1.0.1-rc.2). You must be signed in to GitHub as a collaborator on the repository. It contains our shared key, so **never post it publicly**, and never make this repository public.
 
 Check it before installing, in PowerShell from the folder holding the file:
 
 ```powershell
-Get-FileHash ".\PCU Lab Portal Setup 1.0.1-rc.2.exe" -Algorithm SHA256
+Get-FileHash ".\PCU.Lab.Portal.Setup.1.0.1-rc.2.exe" -Algorithm SHA256
 ```
 
 It must match the SHA-256 above exactly. If not, do not install it.

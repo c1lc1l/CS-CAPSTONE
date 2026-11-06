@@ -16,7 +16,7 @@
 |---|---|
 | Account quota (`L-B99A9384`) | **400**, adjustable. Read 2026-11-06 |
 | Reserved concurrency | **None:** all 400 unreserved. Read 2026-11-06 |
-| Deployed versions | **Older than rc.2** until the approval package is run |
+| Deployed versions | **rc.2**, deployed 2026-11-06. Hashes checked by `scripts/check_live_readiness.mjs` |
 | CloudWatch throttles, errors, durations, concurrency | **Not read** |
 | Supabase plan, connection limits, RLS | **Not verified** |
 | Real database call time from Lambda | **Unknown.** The simulation assumes it, and it decides the outcome |

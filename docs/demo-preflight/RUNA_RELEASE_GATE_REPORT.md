@@ -3,7 +3,7 @@
 | Item | Value |
 |---|---|
 | Date | 2026-11-06 (+08:00), updated for 1.0.1-rc.2 |
-| Branch | `main`. Source and documents only: the installer holds the shared key and is **not** in git |
+| Branch | `main`. Source and documents only: the installer holds the shared key and is **not** in git. It is on the private prerelease `v1.0.1-rc.2` |
 | Release | 1.0.1-rc.2 from commit `ac0211ee5e410e7635c4daf0014fe5b12912310f` |
 | Artifact | `release/rc-1.0.1-rc.2/PCU Lab Portal Setup 1.0.1-rc.2.exe`, 221,236,048 bytes |
 | SHA-256 | `df12f7fa86c14126712961bf265bbead026d9f0962109299fd3bc8a0d37c100f` |
@@ -11,27 +11,28 @@
 | Sidecar identity | Fingerprint `66d126b9a81ce8021bd789ffbc637263b5df0ebf8fe0f4fcd7d7c224d39fce6d`; `service.exe` SHA-256 `bc4f6baff2c9831106faaf96e4a29339c130695fdc4ae302dede494924a16f9a` |
 | `app.asar` SHA-256 | `beb7d798bccdf390b6dcfa5049cfc12cae11194049e2811594daf8fc95856f64` |
 | Rollback | rc.1 `fdd775b0016534da4a2dbcd65208c5f62306231ac6fec8818d5fd3685884f20a` in `C:\Runa-Releases\1.0.1-rc.1\` and `release/rc/`; 1.0.0 `32f705b425ea96ff810d505474ea74cb876ba95f829a22e33bd0cb91785fae27` in `C:\Runa-Releases\1.0.0-2026-10-15\`. Both hashes re-checked. **Either one also needs the earlier Lambdas** |
-| Not done | **No deployment, cloud change, lab installation or distribution** |
+| Done since the build | Cloud steps 1 to 5a deployed 2026-11-06; installer on the private prerelease |
+| Not done | Step 5b, rc.2 installation on lab PCs, and the deployed behaviour checks on a real PC |
 
 ## Decision: **ENGINEERING READY — AWAITING AUTHORIZED FIELD VALIDATION**
 
-Local implementation, packaging and reproducible tests are complete. **RUNA is not ready for supervised student live testing.** Five hard gates need people or access this work did not have, and the server-side fixes are not live until the cloud package is approved and deployed.
+Local implementation, packaging and reproducible tests are complete. **RUNA is not ready for supervised student live testing.** Four hard gates need people or access this work did not have, and the server-side fixes are not live until the cloud package is approved and deployed.
 
 ## 1. Hard release gates
 
 | Gate | State | Evidence or blocker |
 |---|---|---|
-| No known exploitable unauthenticated student-record disclosure | **Met in source; not live** | IPC and Lambda paths tested. The deployed Lambdas still have the old rules until deployment |
+| No known exploitable unauthenticated student-record disclosure | **Met in source; deployed, not yet seen on a lab PC** | IPC and Lambda paths tested. rc.2 Lambdas live since 2026-11-06 |
 | No known attendance corruption from repeated launch | **Met on the development PC** | 240 stress launches and the second-launch checks: session, attendance and running files all survived |
 | No unauthorized remote-debugging endpoint in the production package | **Met on the development PC** | Installed release: all switches refused, port never open, repack attack failed (35/35 checks). Local code execution is outside this gate; see R-16 |
-| Server-side professor and student restrictions | **Met in source; not live** | 44/44 handler workflows; both professors through the packaged app. Deployed Lambdas still have the old rules |
+| Server-side professor and student restrictions | **Met in source; deployed, not yet seen on a lab PC** | 44/44 handler workflows; both professors through the packaged app. rc.2 Lambdas live since 2026-11-06 |
 | Verified attendance persistence and check-out | **Met against local handlers; not live** | Check-in, check-out, offline replay and restart through the packaged app, no duplicates. Not seen on the live cloud |
 | Correct Electron and Python sidecar packaging | **Met** | Sidecar rebuilt from the release commit, 10/10 gates, byte-identical in the package, identity confirmed at run time |
 | No reproducible critical launch-race failure | **Met on the development PC** | 0 crashes in 240 + 26 launches. This is not proof it is impossible; the stage that crashed no longer exists |
 | Successful packaged application tests | **Met** | Production 35/35, packaged 52/52, end to end 58/58 |
 | Exact release artifact hash and rollback procedure | **Met** | Above, and section 5 |
 | **Authorized one-PC laboratory smoke test** | **NOT MET** | Needs ICTC authorization and access. [Sheet](RUNA_LAB_SMOKE_TEST_SHEET.md) ready |
-| **Verified deployed backend compatibility** | **NOT MET** | [Approval package](RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md) approved 2026-11-06 and rollback copies taken. Not run: migration 012 must be applied in the Supabase SQL editor first |
+| **Verified deployed backend compatibility** | **NOT MET** | Deployed 2026-11-06 and the code hashes match, but rc.2 has not yet signed in and written attendance against it. [Approval package](RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md) section 5 checks 2 to 8 |
 | **Verified AWS quota and a safe initial endpoint count** | **Met** | Quota 400, none reserved, read 2026-11-06. Start at 1–2 student PCs per lab. [Capacity report](RUNA_AWS_CAPACITY_REPORT.md) |
 | **Confirmed station and class configuration** | **NOT MET** | Depends on the labs chosen; admin task at Stage 0 |
 | **Approved researcher, adviser, ICTC and data-handling arrangements** | **NOT MET** | Human approvals |
@@ -43,7 +44,7 @@ Local implementation, packaging and reproducible tests are complete. **RUNA is n
 | 1 | Account owner | **Done 2026-11-06:** signed in, quota read. CloudWatch still to read |
 | 2 | Adviser | Approve the two-lab scope with one-lab fallback in place of four labs, and the narrowed claims in the [requirements matrix](RUNA_LIVE_TEST_REQUIREMENTS_MATRIX.md) |
 | 3 | Researcher | Cloud deployment **approved 2026-11-06**. Still to approve: the stop thresholds and data handling |
-| 4 | Account owner | Apply migration 012 in the Supabase SQL editor, then run the four Lambdas and verify |
+| 4 | Account owner | **Done 2026-11-06**, except step 5b, which waits for rc.2 on the lab PCs |
 | 5 | ICTC | Permission for one lab PC: per-user install, the unsigned exe prompt, network reach to the Lambda URLs |
 | 6 | Team | Smoke test, then Stage 0 and the canary, per the [runbook](RUNA_2LAB_LIVE_TEST_PROTOCOL.md) |
 

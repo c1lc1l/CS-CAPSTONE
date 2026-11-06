@@ -2,7 +2,7 @@
 
 **For:** the researcher who authorizes live cloud changes, and the AWS account owner who runs them.
 
-**Status: APPROVED, NOT DEPLOYED. Waiting on step 1.** The owner approved the cloud update on 2026-11-06 (section 8). Section 3 is done, and the four zips are built and match section 7. No live Lambda, Supabase table or setting has changed. Step 1 needs the Supabase SQL editor, which only someone signed in to the Supabase dashboard can use, and steps 2 onward depend on it.
+**Status: DEPLOYED except step 5b, on 2026-11-06.** Steps 1 to 5a are live, and section 5 check 1 passes. Step 5b is held until the lab PCs run rc.2. Section 5 checks 2 to 8 are still to do: they need test identities on an authorized PC, so they run with the smoke test. The record is in section 8.
 
 ## 1. What approval covers
 
@@ -125,4 +125,20 @@ Expected source hashes, LF-normalised:
 | Approved by | Project owner (GitHub `c1lc1l`) |
 | Date | 2026-11-06 |
 | Steps approved | Cloud update, steps 1 to 5b. Lab PCs (row 6) are not covered and need ICTC |
-| Operator | Step 1: the Supabase dashboard owner. Steps 2 to 5b: not yet run |
+| Operator | Step 1: project owner, in the Supabase SQL editor. Steps 2 to 5a: Claude Code, under the owner's approval |
+
+## 9. Deployment record
+
+| Step | Time (UTC, 2026-11-06) | Result |
+|---|---|---|
+| 1 Migration 012 | Before 05:16 | New columns present; `stations.last_seen_at` has no default and is not required |
+| 2 `runa_policy_handler` | 05:17:58 | Live code matches the zip; 401 with no key; read-only calls with the shared key answered |
+| 3 `runa_audit_handler` | 05:18:34 | Live code matches the zip; 401 with no key |
+| 4 `runa_approvals_handler` | 05:18:57 | Live code matches the zip; 401 with no key |
+| 5a `runa-ai-task` | 05:19:03 | Live code matches the zip; 401 with no key; a short test prompt was answered |
+| 5b `RUNA_TOKEN_SECRET` | **Held** | Until now every assistant caller is treated as a student, which is the safe side |
+| Check 1 | 05:20:08 | 0 FAIL, 0 WARN: [evidence](../evidence/deployment/2026-11-06_live_readiness.md) |
+
+No student was mid-session at any step: no open attendance rows, and no student events in the 7 minutes before each one. Logs showed no errors. Real heartbeats from `CL10-02` were written through the new audit Lambda at 05:19, with `client_op_id` set.
+
+`CL10-01`, `CL10-02` and `Jeebitot` kept checking in after step 2, but none reported a policy version, so all three are on builds older than rc.2. Students cannot sign in on them until rc.2 is installed.
