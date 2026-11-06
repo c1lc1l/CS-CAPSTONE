@@ -7,7 +7,7 @@ This is the short version for the team: who does what, in what order, and what t
 **Release state: ENGINEERING READY — AWAITING AUTHORIZED FIELD VALIDATION**
 
 - The app is built and tested on the development PC. It has **not** been tested on a lab PC or against the live cloud yet.
-- **The live cloud has not been updated.** Until it is, the new security fixes are not active. **Do not use rc.2 with students before the update:** sign-in would appear to work, but attendance would be lost with no warning.
+- **The cloud update is approved, but the live cloud has not been updated yet.** Until it is, the new security fixes are not active. **Do not use rc.2 with students before the update:** sign-in would appear to work, but attendance would be lost with no warning.
 - **Do not start any student session until every box in section 2 is ticked.**
 
 | | |
@@ -33,9 +33,9 @@ Professors are real faculty or the people the adviser approves. Students use the
 
 Do these in order. Each one depends on the one before.
 
-- [ ] **AWS sign-in.** The owner runs `aws login --profile Marika`, and reads the Lambda quota. Use only the `Marika` profile, never the default one.
+- [x] **AWS sign-in.** Done 2026-11-06. The Lambda quota is **400** concurrent executions. Use only the `Marika` profile, never the default one.
 - [ ] **Adviser approval** of two labs instead of four, with the one-lab fallback. The original four-lab requirement stays as it is unless the adviser changes it.
-- [ ] **Researcher approval** of the cloud update, the stop rules and how data is handled.
+- [ ] **Researcher approval** of the stop rules and how data is handled. The cloud update itself was approved on 2026-11-06.
 - [ ] **Cloud update**, following the [approval package](RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md) step by step: database first, then the Lambdas. Run the checks in its section 5.
 - [ ] **ICTC permission** for one lab PC first.
 - [ ] **One-PC smoke test** with the [smoke test sheet](RUNA_LAB_SMOKE_TEST_SHEET.md). Every ★ check must pass.

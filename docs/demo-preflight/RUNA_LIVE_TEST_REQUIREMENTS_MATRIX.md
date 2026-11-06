@@ -77,7 +77,7 @@
 | NFR-13 | Maintainability † | **Not tested** in the field | S, L | Automated suites only | Not a pilot outcome |
 | NFR-14 | Security Maintenance | **Unsupported** for definitions; otherwise **Not tested** | S | None | No definition updates; no auto-update; unsigned builds |
 | NFR-15 | AI Response Reliability | **Partial** | S, L | Answer count, fallback count, time | AI failures show as an "ok" fallback, so the system cannot report them; count them by observation rc.2: "server busy" from cloud capacity is told apart from an AI provider fallback. |
-| NFR-16 | Operational Capacity | **Partial (up to the highest stable count observed)** | S | Highest stable PC count; CloudWatch concurrency and throttles | **Not** 80 endpoints or four labs. Quota unknown until read rc.2 workload figures are a simulation, kept separate in [RUNA_AWS_CAPACITY_REPORT.md](RUNA_AWS_CAPACITY_REPORT.md); they are not capacity evidence. |
+| NFR-16 | Operational Capacity | **Partial (up to the highest stable count observed)** | S | Highest stable PC count; CloudWatch concurrency and throttles | **Not** 80 endpoints or four labs. Quota 400, read 2026-11-06. rc.2 workload figures are a simulation, kept separate in [RUNA_AWS_CAPACITY_REPORT.md](RUNA_AWS_CAPACITY_REPORT.md); they are not capacity evidence. |
 
 ## Cannot be claimed from any pilot of the current build
 

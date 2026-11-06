@@ -4,18 +4,19 @@
 
 ## Bottom line
 
-- **The real concurrency quota is unknown.** It could not be read, because the `Marika` session has expired. The last recorded value is 10 (2026-10-15), and the increase request was denied. **It must be read from AWS before Stage 1.**
+- **The real concurrency quota is 400**, read from AWS on 2026-11-06, with nothing reserved. The earlier figure of 10 is out of date. Lambda concurrency is no longer the expected limit; the open question is how fast the database answers.
 - **No AWS measurement exists for any build from this branch.** Every number below is a simulation on this PC.
 - **The highest tested endpoint count on AWS is zero.** The highest simulated count is 20 student PCs plus 3 staff clients.
 - **Recommended safe initial count: 1–2 student PCs per lab**, as planned. This is a choice of caution, not a measured limit.
-- **Do not treat 20 PCs as supported.** Under the simulation's assumptions it fits inside a limit of 10, but with almost no margin, and only live CloudWatch figures can settle that.
+- **Do not treat 20 PCs as supported yet.** The quota now leaves plenty of room, but nothing has been measured on AWS. Real call times and Supabase limits can still stop it, so the staged gates stay in place.
 
 ## Verified versus unverified
 
 | Fact | State |
 |---|---|
-| Account quota (`L-B99A9384`) | **Not verified.** Last recorded 10 |
-| Reserved concurrency, deployed versions | **Not verified** |
+| Account quota (`L-B99A9384`) | **400**, adjustable. Read 2026-11-06 |
+| Reserved concurrency | **None:** all 400 unreserved. Read 2026-11-06 |
+| Deployed versions | **Older than rc.2** until the approval package is run |
 | CloudWatch throttles, errors, durations, concurrency | **Not read** |
 | Supabase plan, connection limits, RLS | **Not verified** |
 | Real database call time from Lambda | **Unknown.** The simulation assumes it, and it decides the outcome |
@@ -93,7 +94,7 @@ Network latency from campus, Lambda's own scaling behaviour, Supabase connection
 
 | When | Owner action | Decision it feeds |
 |---|---|---|
-| Before Stage 0 | `aws service-quotas get-service-quota --service-code lambda --quota-code L-B99A9384 --profile Marika --region ap-southeast-1`; `aws lambda get-account-settings --profile Marika --region ap-southeast-1` | Replace "unknown" above |
+| Before Stage 0 | `aws service-quotas get-service-quota --service-code lambda --quota-code L-B99A9384 --profile Marika --region ap-southeast-1`; `aws lambda get-account-settings --profile Marika --region ap-southeast-1` | Confirm it is still 400 |
 | After the smoke test | CloudWatch `Duration` p50 and p95 per function | **Put the real figure into `CALL_MS` and rerun the simulation** |
 | Each stage | `ConcurrentExecutions` max, `Throttles`, `Errors`, `Duration` | Stage gates in the runbook |
 | Before Stage 3 | Compare the Stage 2 peak with the quota | Attempt about 20 only if the Stage 2 peak is well under the quota, with Throttles at 0 |

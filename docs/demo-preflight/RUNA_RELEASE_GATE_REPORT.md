@@ -31,8 +31,8 @@ Local implementation, packaging and reproducible tests are complete. **RUNA is n
 | Successful packaged application tests | **Met** | Production 35/35, packaged 52/52, end to end 58/58 |
 | Exact release artifact hash and rollback procedure | **Met** | Above, and section 5 |
 | **Authorized one-PC laboratory smoke test** | **NOT MET** | Needs ICTC authorization and access. [Sheet](RUNA_LAB_SMOKE_TEST_SHEET.md) ready |
-| **Verified deployed backend compatibility** | **NOT MET** | Needs AWS sign-in and the [approval package](RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md) to be approved and run |
-| **Verified AWS quota and a safe initial endpoint count** | **NOT MET** | `aws sts get-caller-identity --profile Marika` reports the session expired. [Capacity report](RUNA_AWS_CAPACITY_REPORT.md) |
+| **Verified deployed backend compatibility** | **NOT MET** | [Approval package](RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md) approved 2026-11-06 and rollback copies taken. Not run: migration 012 must be applied in the Supabase SQL editor first |
+| **Verified AWS quota and a safe initial endpoint count** | **Met** | Quota 400, none reserved, read 2026-11-06. Start at 1–2 student PCs per lab. [Capacity report](RUNA_AWS_CAPACITY_REPORT.md) |
 | **Confirmed station and class configuration** | **NOT MET** | Depends on the labs chosen; admin task at Stage 0 |
 | **Approved researcher, adviser, ICTC and data-handling arrangements** | **NOT MET** | Human approvals |
 
@@ -40,10 +40,10 @@ Local implementation, packaging and reproducible tests are complete. **RUNA is n
 
 | # | Who | Action |
 |---|---|---|
-| 1 | Account owner | `aws login --profile Marika`. Read the quota, versions and CloudWatch, read-only |
+| 1 | Account owner | **Done 2026-11-06:** signed in, quota read. CloudWatch still to read |
 | 2 | Adviser | Approve the two-lab scope with one-lab fallback in place of four labs, and the narrowed claims in the [requirements matrix](RUNA_LIVE_TEST_REQUIREMENTS_MATRIX.md) |
-| 3 | Researcher | Approve the cloud deployment, the stop thresholds, and data handling |
-| 4 | Account owner | Run the approval package (migration 012, then the four Lambdas), then verify |
+| 3 | Researcher | Cloud deployment **approved 2026-11-06**. Still to approve: the stop thresholds and data handling |
+| 4 | Account owner | Apply migration 012 in the Supabase SQL editor, then run the four Lambdas and verify |
 | 5 | ICTC | Permission for one lab PC: per-user install, the unsigned exe prompt, network reach to the Lambda URLs |
 | 6 | Team | Smoke test, then Stage 0 and the canary, per the [runbook](RUNA_2LAB_LIVE_TEST_PROTOCOL.md) |
 

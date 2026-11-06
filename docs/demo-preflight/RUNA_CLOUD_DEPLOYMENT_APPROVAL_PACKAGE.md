@@ -2,7 +2,7 @@
 
 **For:** the researcher who authorizes live cloud changes, and the AWS account owner who runs them.
 
-**Status: NOT DEPLOYED. Nothing here has been run.** No live Lambda, Supabase table or setting was changed in this work, and AWS could not be read (the `Marika` session has expired). This package prepares the change; it needs an explicit yes before step 1.
+**Status: APPROVED, NOT DEPLOYED. Waiting on step 1.** The owner approved the cloud update on 2026-11-06 (section 8). Section 3 is done, and the four zips are built and match section 7. No live Lambda, Supabase table or setting has changed. Step 1 needs the Supabase SQL editor, which only someone signed in to the Supabase dashboard can use, and steps 2 onward depend on it.
 
 ## 1. What approval covers
 
@@ -24,7 +24,7 @@ Source revision and hashes: see section 7, which is filled from the release mani
 **Do not run rc.2 with students before steps 2–3 either.** It can sign in against the old Lambdas, but they refuse its check-in with an `ok: false` answer the app does not read, so it marks the row as sent and attendance is lost silently (R-20). Deploy the cloud first.
 
 So:
-- Deploy only when no class is relying on an older build. No lab PC runs RUNA today, so this costs nothing now, but it will after a pilot starts.
+- Deploy only when no class is relying on an older build. **RUNA is already running outside the development PC:** on 2026-11-06 lab PC `CL10-02` was signed in as an administrator and `Jeebitot` was checking in. Administrators keep working through the update. Find out which build each one runs, because a student cannot sign in on anything older than rc.2 after step 2.
 - **A rollback restores both sides.** Rolling back only the exe leaves students unable to sign in.
 - Sessions signed in before step 2 carry no lab claim and are refused for attendance until the person signs in again. They last 10 hours at most.
 
@@ -45,6 +45,8 @@ foreach ($fn in "runa_audit_handler","runa_policy_handler","runa_approvals_handl
 `*.config.json` holds secrets in plain text. Keep that folder local, and delete it when the pilot is over.
 
 Also take a Supabase backup, or at least export `stations`, before step 1 changes that table's default.
+
+**Done 2026-11-06:** all four functions saved and matched to the live `CodeSha256`, and `stations` exported (2 rows), in `C:\Runa-Releases\lambda-rollback-20261106-1044` on the development PC. That folder holds secrets. Keep it local.
 
 ## 4. Deployment steps, in this order
 
@@ -120,7 +122,7 @@ Expected source hashes, LF-normalised:
 
 | | |
 |---|---|
-| Approved by | |
-| Date | |
-| Steps approved | |
-| Operator | |
+| Approved by | Project owner (GitHub `c1lc1l`) |
+| Date | 2026-11-06 |
+| Steps approved | Cloud update, steps 1 to 5b. Lab PCs (row 6) are not covered and need ICTC |
+| Operator | Step 1: the Supabase dashboard owner. Steps 2 to 5b: not yet run |
