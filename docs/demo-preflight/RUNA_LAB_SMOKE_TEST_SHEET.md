@@ -4,9 +4,9 @@
 
 | Field | Value |
 |---|---|
-| Build | `PCU Lab Portal Setup 1.0.1-rc.4.exe` |
-| Expected SHA-256 | `3a37cdfaa4e88c4a2c75c6da5685d8ae31a8b439c929dc85231748a706595f77` |
-| Source commit | `e2eb36abc949eeb48a6b9eb14ebcf15a20693e36` |
+| Build | `PCU Lab Portal Setup 1.0.1-rc.5.exe` |
+| Expected SHA-256 | `fb04ad56b134a55624cf525648ddc81c8e6ff557e0c721a76bd4243d5cedda22` |
+| Source commit | `8228d98df811e21199476723e2c2a1341f4320e0` |
 | Date / time | |
 | Lab ID (must be 08–12) | |
 | PC label / hostname | |
@@ -21,7 +21,7 @@
 
 | # | Check | How | Pass | Result | Notes / exact message |
 |---|---|---|---|---|---|
-| 1 ★ | Installer SHA-256, then install | PowerShell: `Get-FileHash ".\PCU Lab Portal Setup 1.0.1-rc.4.exe" -Algorithm SHA256`. Run the installer | Hash matches the value above; installs with no administrator prompt | | ___ s |
+| 1 ★ | Installer SHA-256, then install | PowerShell: `Get-FileHash ".\PCU Lab Portal Setup 1.0.1-rc.5.exe" -Algorithm SHA256`. Run the installer | Hash matches the value above; installs with no administrator prompt | | ___ s |
 | 2 | Startup readiness | Open RUNA from the desktop shortcut, stopwatch running. Record seconds to window, and to the badge | Window opens; badge reaches **Security service OK**, not "degraded" | | Window ___ s, badge ___ s |
 | 3 | Sidecar readiness | Administrator: COMMAND → Security Service | **ONLINE**, not DEGRADED or OFFLINE | | |
 | 4 | Lab assignment | Administrator: STATIONS → assign this PC to its lab and label | Saves; a second PC cannot take the same label | | |
@@ -41,6 +41,7 @@
 | 17 | Policy received | With a student signed in on this PC, wait 3 min. Administrator: STATIONS | **blocklist received** for this PC | | ___ s |
 | 18 | Uninstall and reinstall | Sign out. Settings → Apps → uninstall. Install again | No administrator prompt; the student's Runa_Folder and the local attendance copy are still there afterwards | | |
 | 19 | Attendance export | After check 12, administrator: CLASSES → **Export attendance**. Leave every class ticked, From = today, **Each student**, group by Class → Export CSV. Then **Each meeting (totals)**, group by Day → Export CSV. Open both files in Excel | Both download. The detail file has the test student as present or late with the time-in and time-out from checks 7–12, and the rest of the test roster as absent. The totals file has one row for today's meeting with matching counts. Widen the date column if it shows `####` | | Rows ___ / ___ |
+| 20 | Read-only PDF and verification | Same filters: **Export PDF (read-only)**. Open it. Then **Verify a PDF** and pick that file. Make a copy, open the copy in any PDF editor, change one character, save, and verify the copy | The PDF shows the same rows as check 19, grouped with headings, and an export ID on every page. The original says **Verified … has not been changed**. The edited copy says **Not verified** | | Export ID ___ |
 
 ## Result
 

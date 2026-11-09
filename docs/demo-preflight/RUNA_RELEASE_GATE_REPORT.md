@@ -2,18 +2,18 @@
 
 | Item | Value |
 |---|---|
-| Date | 2026-11-09 (+08:00), updated for 1.0.1-rc.4 |
-| Branch | `main`. Source and documents only: the installer holds the shared key and is **not** in git. rc.4 goes on the private prerelease `v1.0.1-rc.4`; the account owner uploads it |
-| Release | 1.0.1-rc.4 from commit `e2eb36abc949eeb48a6b9eb14ebcf15a20693e36`. Changes since rc.2: the admin attendance export, Excel-safe CSV cells, and the R-20 fix. See the [manifest](RUNA_RELEASE_MANIFEST.md). rc.3 was built before the R-20 fix and is not distributed |
-| Artifact | `release/rc-1.0.1-rc.4/PCU Lab Portal Setup 1.0.1-rc.4.exe`, 221,239,442 bytes |
-| SHA-256 | `3a37cdfaa4e88c4a2c75c6da5685d8ae31a8b439c929dc85231748a706595f77` |
-| Packaging | Per-user NSIS installer. No administrator rights; installs under `%LOCALAPPDATA%\Programs`. Test build beside it in `release/harness-1.0.1-rc.4`: **never distribute it** |
-| Sidecar identity | Fingerprint `66d126b9a81ce8021bd789ffbc637263b5df0ebf8fe0f4fcd7d7c224d39fce6d`; `service.exe` SHA-256 `0c41f09474cc7fb4c1b29bd7c1c69e605d0912d2e21a117482c561f9480556a8`. Same sidecar source as rc.2 |
-| `app.asar` SHA-256 | `37494e21e46ecf9037b6cbb79da5c8f8672bfad62339aeb10a6a13bddfc29835` |
+| Date | 2026-11-09 (+08:00), updated for 1.0.1-rc.5 |
+| Branch | `main`. Source and documents only: the installer holds the shared key and is **not** in git. rc.5 is on the private prerelease `v1.0.1-rc.5` |
+| Release | 1.0.1-rc.5 from commit `8228d98df811e21199476723e2c2a1341f4320e0`. Changes since rc.2: the admin attendance export as editable CSV or read-only PDF with verification, Excel-safe CSV cells, and the R-20 fix. See the [manifest](RUNA_RELEASE_MANIFEST.md). rc.3 and rc.4 were built and are not distributed |
+| Artifact | `release/rc-1.0.1-rc.5/PCU Lab Portal Setup 1.0.1-rc.5.exe`, 221,240,948 bytes |
+| SHA-256 | `fb04ad56b134a55624cf525648ddc81c8e6ff557e0c721a76bd4243d5cedda22` |
+| Packaging | Per-user NSIS installer. No administrator rights; installs under `%LOCALAPPDATA%\Programs`. Test build beside it in `release/harness-1.0.1-rc.5`: **never distribute it** |
+| Sidecar identity | Fingerprint `66d126b9a81ce8021bd789ffbc637263b5df0ebf8fe0f4fcd7d7c224d39fce6d`; `service.exe` SHA-256 `57fab5e59b89d307c1c7343b228d4150f072dc47b4c30ade9528ea36e4b9fd95`. Same sidecar source as rc.2 |
+| `app.asar` SHA-256 | `6e373c26279637297771cfae581e0e35a4976218646fc09612d3d136c37aa06f` |
 | Cloud | **No change.** Lambda sources identical to rc.2, which is deployed |
 | Rollback | **rc.2** `df12f7fa86c14126712961bf265bbead026d9f0962109299fd3bc8a0d37c100f`: same cloud, so the exe alone. rc.1 `fdd775b0016534da4a2dbcd65208c5f62306231ac6fec8818d5fd3685884f20a` in `C:\Runa-Releases\1.0.1-rc.1\` and `release/rc/`; 1.0.0 `32f705b425ea96ff810d505474ea74cb876ba95f829a22e33bd0cb91785fae27` in `C:\Runa-Releases\1.0.0-2026-10-15\`. Both hashes re-checked. **Either one also needs the earlier Lambdas** |
-| Done since the build | Nothing. The rc.2 cloud (steps 1 to 5a) was deployed 2026-11-06 and serves rc.4 as is |
-| Not done | Upload of rc.4 to the private prerelease, step 5b, rc.4 installation on lab PCs, and the deployed behaviour checks on a real PC |
+| Done since the build | Nothing. The rc.2 cloud (steps 1 to 5a) was deployed 2026-11-06 and serves rc.5 as is |
+| Not done | Step 5b, rc.5 installation on lab PCs, and the deployed behaviour checks on a real PC |
 
 ## Decision: **ENGINEERING READY — AWAITING AUTHORIZED FIELD VALIDATION**
 
@@ -29,8 +29,8 @@ Local implementation, packaging and reproducible tests are complete. **RUNA is n
 | Server-side professor and student restrictions | **Met in source; deployed, not yet seen on a lab PC** | 44/44 handler workflows; both professors through the packaged app. rc.2 Lambdas live since 2026-11-06 |
 | Verified attendance persistence and check-out | **Met against local handlers; not live** | Check-in, check-out, offline replay and restart through the packaged app, no duplicates. Not seen on the live cloud |
 | Correct Electron and Python sidecar packaging | **Met** | Sidecar rebuilt from the release commit, 10/10 gates, byte-identical in the package, identity confirmed at run time |
-| No reproducible critical launch-race failure | **Met on the development PC** | rc.4: 0 crashes in 240 + 26 launches. This is not proof it is impossible; the stage that crashed no longer exists |
-| Successful packaged application tests | **Met** | rc.4: production 35/35, packaged 52/52, end to end 58/58, attendance export 29/29 |
+| No reproducible critical launch-race failure | **Met on the development PC** | rc.5: 0 crashes in 240 + 26 launches. This is not proof it is impossible; the stage that crashed no longer exists |
+| Successful packaged application tests | **Met** | rc.5: production 35/35, packaged 52/52, end to end 58/58, attendance export 37/37 (CSV, PDF and verification) |
 | Exact release artifact hash and rollback procedure | **Met** | Above, and section 5 |
 | **Authorized one-PC laboratory smoke test** | **NOT MET** | Needs ICTC authorization and access. [Sheet](RUNA_LAB_SMOKE_TEST_SHEET.md) ready |
 | **Verified deployed backend compatibility** | **NOT MET** | Deployed 2026-11-06 and the code hashes match, but no rc.2 or later build has yet signed in and written attendance against it. [Approval package](RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md) section 5 checks 2 to 8 |
@@ -45,13 +45,13 @@ Local implementation, packaging and reproducible tests are complete. **RUNA is n
 | 1 | Account owner | **Done 2026-11-06:** signed in, quota read. CloudWatch still to read |
 | 2 | Adviser | Approve the two-lab scope with one-lab fallback in place of four labs, and the narrowed claims in the [requirements matrix](RUNA_LIVE_TEST_REQUIREMENTS_MATRIX.md) |
 | 3 | Researcher | Cloud deployment **approved 2026-11-06**. Still to approve: the stop thresholds and data handling |
-| 4 | Account owner | **Done 2026-11-06**, except step 5b, which waits for rc.2 or later (rc.4) on the lab PCs |
+| 4 | Account owner | **Done 2026-11-06**, except step 5b, which waits for rc.2 or later (rc.5) on the lab PCs |
 | 5 | ICTC | Permission for one lab PC: per-user install, the unsigned exe prompt, network reach to the Lambda URLs |
 | 6 | Team | Smoke test, then Stage 0 and the canary, per the [runbook](RUNA_2LAB_LIVE_TEST_PROTOCOL.md) |
 
 ## 3. Outstanding risks
 
-| ID | State in rc.4 |
+| ID | State in rc.5 |
 |---|---|
 | R-1 Cross-lab class creation | Fixed in source; live on deployment |
 | R-2 Same-lab schedule overlap | Open. One professor per lab avoids it |
@@ -74,6 +74,7 @@ Local implementation, packaging and reproducible tests are complete. **RUNA is n
 | R-19 Unsigned exe | Open; institutional deployment constraint, not a defect. Expect SmartScreen |
 | R-20 An `ok: false` answer with HTTP 200 counted as delivered | **Fixed in rc.4** (`e2eb36a`). Check-in and the replay queue now treat it as a refusal, as check-out did; the `records` integration suite fails without the fix |
 | R-21 Formula text in CSV exports | **Fixed in rc.4** (`d5bf8fd`). A name, subject or correction reason starting with `=`, `+`, `-` or `@` ran as a formula in Excel. Such cells now get a leading `'`, visible in Excel. Checked in real Excel: 0 formula cells |
+| R-23 PDF verification depends on the audit log | Open, by design. A PDF verifies only once its export row reached the cloud log, or on the PC that exported it. Verification reads the cloud rows within 10 minutes of the time in the PDF; an offline PC reports that it could not check, not a pass |
 | R-22 Export of a class with over 1000 sessions | Open, by design. The listing is capped; the export still runs and names the class, asking for a narrower date range |
 
 ## 4. Warnings from the build
@@ -89,7 +90,7 @@ Local implementation, packaging and reproducible tests are complete. **RUNA is n
 
 **Before rc.2, the exe and the cloud move together.** Full procedure: [approval package, section 6](RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md).
 
-- **rc.4 to rc.2:** uninstall rc.4 and install rc.2. They share the deployed cloud, so nothing else changes. This loses the export and the R-20 fix.
+- **rc.5 to rc.2:** uninstall rc.5 and install rc.2. They share the deployed cloud, so nothing else changes. This loses the export and the R-20 fix.
 - To anything older than rc.2: restore the Lambdas from their rollback copies **and** put the earlier build back. Rolling back one side leaves students unable to sign in.
 - Earlier builds restore a working app, not a safer one. Use them to finish a session, not to start an evaluation.
 

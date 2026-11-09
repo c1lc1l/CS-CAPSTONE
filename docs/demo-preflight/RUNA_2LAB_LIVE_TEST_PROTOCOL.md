@@ -2,7 +2,7 @@
 
 **Status: proposed. Needs adviser approval.** The adviser's original requirement is four laboratories with about 20 PCs each. This protocol is a **proposed adjustment** and does not replace that requirement in the project documents or the manuscript. Technical basis: [RUNA_2LAB_READINESS_AUDIT.md](RUNA_2LAB_READINESS_AUDIT.md).
 
-**Applies to build 1.0.1-rc.4**, which runs on the same cloud as rc.2. That build requires the cloud changes in [RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md](RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md). Until they are deployed and verified, no stage below may start: older Lambdas do not bind attendance, and an older exe cannot sign students in after they are deployed. The exe and the cloud move together.
+**Applies to build 1.0.1-rc.5**, which runs on the same cloud as rc.2. That build requires the cloud changes in [RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md](RUNA_CLOUD_DEPLOYMENT_APPROVAL_PACKAGE.md). Until they are deployed and verified, no stage below may start: older Lambdas do not bind attendance, and an older exe cannot sign students in after they are deployed. The exe and the cloud move together.
 
 **Ground rules**
 - Every outcome in this document is an expectation from the code until it is observed.
@@ -24,7 +24,7 @@
 | Setting | Value |
 |---|---|
 | Labs | Two of **08–12** (one in the contingency) |
-| Build | `PCU Lab Portal Setup 1.0.1-rc.4.exe` on every PC, SHA-256 recorded per [RUNA_RELEASE_GATE_REPORT.md](RUNA_RELEASE_GATE_REPORT.md). It installs per user with no administrator rights. Earlier builds are rollback only, and only together with the earlier Lambdas |
+| Build | `PCU Lab Portal Setup 1.0.1-rc.5.exe` on every PC, SHA-256 recorded per [RUNA_RELEASE_GATE_REPORT.md](RUNA_RELEASE_GATE_REPORT.md). It installs per user with no administrator rights. Earlier builds are rollback only, and only together with the earlier Lambdas |
 | STATIONS per pilot PC | Assigned; **Kiosk off**; **Full-screen sign-in gate off**; "Start at Windows sign-in" optional (off recommended; launch manually) |
 | Classes | **Created by the administrator**, one per lab, professor email set, schedule covering the session + 30 min, roster imported. The server now refuses a professor's class in another lab, but keeping creation with the administrator keeps the two labs simple to reconcile |
 | Blocklist | No changes except the single supervised test in section 5.5 |
@@ -39,7 +39,7 @@
 | # | Check | Pass |
 |---|---|---|
 | 0.1 | Lab numbers | Both are within 08–12 |
-| 0.2 | Installer hash on every candidate PC: `Get-FileHash ".\PCU Lab Portal Setup 1.0.1-rc.4.exe" -Algorithm SHA256`. Install: run it, or `/S` for a silent install. No administrator prompt should appear; if one does, stop and tell ICTC | Matches the chosen build; mismatching PCs excluded |
+| 0.2 | Installer hash on every candidate PC: `Get-FileHash ".\PCU Lab Portal Setup 1.0.1-rc.5.exe" -Algorithm SHA256`. Install: run it, or `/S` for a silent install. No administrator prompt should appear; if one does, stop and tell ICTC | Matches the chosen build; mismatching PCs excluded |
 | 0.3 | Full smoke test on one lab PC (release-gate report, section 8, step 4) | All checks pass, including double-clicks while signed in |
 | 0.4 | Machine identity: `hostname` on every candidate PC | All unique; duplicates excluded |
 | 0.5 | Public IP: one PC per lab opens `https://checkip.amazonaws.com` | Record both. Sharing an address no longer lets one lab lock out the other, but the whole address still has one overall ceiling (150 wrong codes in 10 min) |
@@ -167,7 +167,7 @@ Label it **reactive blocked-domain enforcement**. The list is global, so step 7 
 
 1. Stop new sign-ins. Students sign out, so attendance closes.
 2. Owner restores the Lambdas from the rollback copies (approval package, section 6).
-3. Uninstall rc.4 from the PCs and restore the earlier build. Rolling back only one side leaves students unable to sign in.
+3. Uninstall rc.5 from the PCs and restore the earlier build. Rolling back only one side leaves students unable to sign in.
 4. Note the time and reason. Never mix builds in one stage.
 
 ## 7. Measurements
