@@ -24,6 +24,7 @@ const SUITES = [
   ["packaged config", ...node("electron/packagedConfig.test.mjs")],
   ["secrets on the PC", ...node("electron/secretsOnPc.test.mjs")],
   ["offline audit uploads", ...node("electron/auditUpload.test.mjs")],
+  ["read-only attendance PDF", ...node("electron/attendancePdf.test.mjs")],
   ["audit paging", ...node("electron/auditPaging.test.mjs")],
   ["integrity guards", ...node("electron/integrity.test.mjs")],
   ["approval authorization", ...node("electron/approvalAuth.test.mjs")],

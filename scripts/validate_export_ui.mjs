@@ -9,6 +9,7 @@
  * Every person is synthetic and nothing leaves this PC. This is not a laboratory or live-cloud test.
  */
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -114,15 +115,24 @@ const settle = () => sleep(600);
 const exportButton = `q.find("button", "Export CSV")`;
 const statusText = () => qa(`const p = document.querySelector('[role="status"]'); return p ? p.textContent : null;`);
 
+/** Clicks a button and returns the file that landed in the downloads folder, renamed with a label prefix. */
+async function downloadFrom(button, ext, label) {
+  const before = new Set(readdirSync(downloads));
+  await qa(`return q.click(${button});`);
+  const file = await until(() => readdirSync(downloads).find((f) => !before.has(f) && f.endsWith(ext)), 30_000, 200);
+  if (!file) return { file: null, path: null, status: await statusText() };
+  await sleep(300);
+  const dest = path.join(downloads, `${label}__${file}`);
+  renameSync(path.join(downloads, file), dest);
+  return { file, path: dest, status: await statusText() };
+}
+
 /** Clicks Export CSV and returns the parsed rows of the file that landed in the downloads folder. */
 async function exportAndRead(label) {
-  const before = new Set(readdirSync(downloads));
-  await qa(`return q.click(${exportButton});`);
-  const file = await until(() => readdirSync(downloads).find((f) => !before.has(f) && f.endsWith(".csv")), 20_000, 200);
-  if (!file) return { file: null, rows: null, status: await statusText() };
-  await sleep(300);
-  const text = readFileSync(path.join(downloads, file), "utf8");
-  renameSync(path.join(downloads, file), path.join(downloads, `${label}__${file}`));
+  const got = await downloadFrom(exportButton, ".csv", label);
+  if (!got.file) return { file: null, rows: null, status: got.status };
+  const text = readFileSync(got.path, "utf8");
+  const file = got.file;
   const { parseCsv } = await import(pathToFileURL(path.join(repo, "src", "app", "lib", "csv.ts")).href);
   await shot(`exported-${label}`);
   return { file, bom: text.charCodeAt(0) === 0xfeff, rows: parseCsv(text), status: await statusText() };
@@ -214,6 +224,44 @@ try {
   const it200Subject = d1.rows && table(d1.rows).find((o) => o.course === "IT200")?.subject;
   check("export", "a cell that starts like a formula is exported as text", it200Subject === `'${FORMULA}`, it200Subject);
   check("export", "success message shows the row count", /Exported 12 rows\./.test(d1.status ?? ""), d1.status);
+
+  // 1b. The same export as a read-only PDF, then verification of the file, a changed copy and a stranger.
+  const pdf = await downloadFrom(`q.find("button", "Export PDF")`, ".pdf", "pdf-by-professor");
+  const pdfBytes = pdf.file ? readFileSync(pdf.path) : Buffer.alloc(0);
+  const pdfHash = createHash("sha256").update(pdfBytes).digest("hex");
+  check("pdf", "Export PDF downloads a PDF named like the CSV", pdfBytes.subarray(0, 5).toString() === "%PDF-" && pdf.file === "runa_attendance_detail_by_professor_start_today.pdf", pdf.file ?? pdf.status);
+  const exportId = /export ID ([0-9a-f-]{36})/.exec(pdf.status ?? "")?.[1];
+  check("pdf", "the message gives the export ID", !!exportId, pdf.status);
+  const auditRows = (await api("audit.list(100)")).value ?? [];
+  const logged = auditRows.find((r) => r.eventType === "attendance_export_pdf" && JSON.parse(r.detail || "{}").exportId === exportId);
+  const loggedDetail = logged ? JSON.parse(logged.detail) : {};
+  check("pdf", "the audit log holds the exact file's SHA-256, by the admin, with no personal data", loggedDetail.sha256 === pdfHash && logged.actorRole === "admin" && loggedDetail.rows === 12 && !/@|A1|Prof\./.test(logged.detail), logged?.detail);
+  check("pdf", "the PDF's title carries the export ID", pdfBytes.subarray(0, 4096).toString("latin1").includes(`/Title (RUNA attendance export ${exportId} `));
+  await shot("pdf-exported");
+
+  const verifyFile = async (file) => {
+    await qa(`return true;`); // accepts the privacy notice if it is showing
+    const prior = await statusText();
+    const { result } = await page.send("Runtime.evaluate", { expression: `document.querySelector('input[type="file"]')` });
+    await page.send("DOM.setFileInputFiles", { files: [file], objectId: result.objectId });
+    return until(() => statusText().then((t) => (t && t !== prior && /^(Verified|Not verified|Could not check)/.test(t) ? t : null)), 20_000, 200);
+  };
+  const v1 = await verifyFile(pdf.path);
+  check("verify", "the exported PDF verifies, naming its export ID and the admin", /^Verified: .* is RUNA export .* made by admin\.one@pcu\.edu\.ph .* has not been changed\.$/.test(v1 ?? "") && v1.includes(exportId), v1);
+  await shot("pdf-verified");
+  const changed = path.join(downloads, "changed-copy.pdf");
+  const tampered = Buffer.from(pdfBytes);
+  tampered[tampered.length - 200] ^= 0x01; // one bit, past the title
+  writeFileSync(changed, tampered);
+  const v2 = await verifyFile(changed);
+  check("verify", "a copy with one bit changed is not verified", /^Not verified: changed-copy\.pdf was changed after export/.test(v2 ?? ""), v2);
+  const amberV2 = await qa(`return document.querySelector('[role="status"]').className.includes("e8a83a");`);
+  check("verify", "and the result is shown as a warning", amberV2);
+  await shot("pdf-changed");
+  const stranger = path.join(downloads, "other.pdf");
+  writeFileSync(stranger, "%PDF-1.4\n1 0 obj\n<</Title (Quarterly report)>>\nendobj\n");
+  const v3 = await verifyFile(stranger);
+  check("verify", "a PDF RUNA did not make is reported as such", /^Not verified: other\.pdf is not a RUNA attendance PDF\.$/.test(v3 ?? ""), v3);
 
   // 2. One professor, absences only.
   await qa(`q.set(q.field("Professor"), "Prof. A"); return true;`);

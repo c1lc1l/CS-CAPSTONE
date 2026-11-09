@@ -475,6 +475,13 @@ export interface ElectronAPI {
       limit?: number,
       opts?: { classId?: number; since?: string },
     ): Promise<ElectronAttendanceSessionRow[]>;
+    /** Admin only. Prints the rows to a PDF and records its SHA-256 in the audit log. */
+    exportPdf(request: { filters: string[]; groupBy: "professor" | "class" | "date"; rows: string[][] }): Promise<{ exportId: string; sha256: string; pdf: Uint8Array }>;
+    /** Admin only. Whether these bytes are exactly a PDF this app exported. */
+    verifyPdf(data: Uint8Array): Promise<
+      | { ok: true; exportId: string; sha256: string; exportedBy: string; exportedAt: number }
+      | { ok: false; reason: "not_runa" | "changed" | "offline"; exportId?: string }
+    >;
   };
   classes: {
     list(filter?: { professorEmail?: string; comlabId?: string }): Promise<ElectronClassRow[]>;

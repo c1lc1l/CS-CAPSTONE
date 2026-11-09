@@ -3,7 +3,7 @@ import { useElectron } from "../../ipc/useElectron";
 import type { ElectronAPI, ElectronClassRow } from "../../../types/electron";
 import { summarizeMeeting, type AttendanceStatus } from "../../attendance/attendanceStatus";
 import { buildAttendanceExport, type ExportMeeting, type ExportOptions } from "../../attendance/attendanceExport";
-import { buildCsv, triggerCsvDownload } from "../../lib/csv";
+import { buildCsv, triggerCsvDownload, triggerDownload } from "../../lib/csv";
 import { ADMIN_FONT_MONO, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "../admin/adminUiTokens";
 import { loadClassMeetings } from "./ClassRecords";
 import { STATUS_STYLE } from "./ClassAttendanceCard";
@@ -17,6 +17,8 @@ const INPUT = "rounded-sm border px-3 py-2";
 const CHOICE = { fontSize: "11px" };
 
 const profOf = (c: ElectronClassRow) => c.professorName || c.professorEmail;
+const when = (ms: number) => new Date(ms).toLocaleString("en-GB", { timeZone: "Asia/Manila", dateStyle: "medium", timeStyle: "short" });
+const BUTTON = "rounded-sm px-4 py-2 uppercase tracking-widest disabled:opacity-40";
 
 /** Loads the chosen classes and builds the CSV rows; `truncated` names classes whose listing hit the cap. */
 export async function exportAttendance(
@@ -53,7 +55,7 @@ export function AttendanceExport({ classes }: { classes: ElectronClassRow[] }) {
   const [statuses, setStatuses] = useState<AttendanceStatus[]>([]);
   const [layout, setLayout] = useState<ExportOptions["layout"]>("detail");
   const [groupBy, setGroupBy] = useState<ExportOptions["groupBy"]>("professor");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"" | "csv" | "pdf" | "verify">("");
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
 
   const professors = useMemo(() => [...new Set(classes.map(profOf))].sort(), [classes]);
@@ -75,8 +77,17 @@ export function AttendanceExport({ classes }: { classes: ElectronClassRow[] }) {
       return next;
     });
 
-  const run = async () => {
-    setBusy(true);
+  /** The filters in words, printed at the top of the PDF. */
+  const describe = (): string[] => [
+    `Rows: ${layout === "detail" ? "each student" : "each meeting (totals)"}, grouped by ${groupBy === "date" ? "day" : groupBy}`,
+    `Dates: ${from || "start"} to ${to || "today"}`,
+    `Professor: ${professor || "all"}`,
+    ...(layout === "detail" ? [`Statuses: ${statuses.length ? statuses.map((s) => s.replace("_", " ")).join(", ") : "all"}`] : []),
+    `Classes (${selected.length}): ${selected.map((c) => `${c.courseCode} ${c.section}`).join(", ")}`,
+  ];
+
+  const run = async (format: "csv" | "pdf") => {
+    setBusy(format);
     setMessage(null);
     try {
       const { rows, truncated } = await exportAttendance(api, selected, { from, to, statuses, layout, groupBy });
@@ -85,12 +96,42 @@ export function AttendanceExport({ classes }: { classes: ElectronClassRow[] }) {
         setMessage({ text: `No attendance matches these filters.${warn}`, error: true });
         return;
       }
-      triggerCsvDownload(`runa_attendance_${layout}_by_${groupBy}_${from || "start"}_${to || "today"}.csv`, buildCsv(rows));
-      setMessage({ text: `Exported ${rows.length - 1} row${rows.length === 2 ? "" : "s"}.${warn}`, error: truncated.length > 0 });
+      const name = `runa_attendance_${layout}_by_${groupBy}_${from || "start"}_${to || "today"}`;
+      const count = `${rows.length - 1} row${rows.length === 2 ? "" : "s"}`;
+      if (format === "csv") {
+        triggerCsvDownload(`${name}.csv`, buildCsv(rows));
+        setMessage({ text: `Exported ${count}.${warn}`, error: truncated.length > 0 });
+      } else {
+        const out = await api.attendance.exportPdf({ filters: describe(), groupBy, rows });
+        triggerDownload(`${name}.pdf`, new Blob([new Uint8Array(out.pdf)], { type: "application/pdf" }));
+        setMessage({ text: `Exported ${count} as a read-only PDF, export ID ${out.exportId}.${warn}`, error: truncated.length > 0 });
+      }
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : "Could not load attendance.", error: true });
     } finally {
-      setBusy(false);
+      setBusy("");
+    }
+  };
+
+  const verify = async (file: File | undefined) => {
+    if (!file) return;
+    setBusy("verify");
+    setMessage(null);
+    try {
+      const r = await api.attendance.verifyPdf(new Uint8Array(await file.arrayBuffer()));
+      if (r.ok) {
+        setMessage({ text: `Verified: ${file.name} is RUNA export ${r.exportId}, made by ${r.exportedBy} on ${when(r.exportedAt)}, and has not been changed.` });
+      } else if (r.reason === "not_runa") {
+        setMessage({ text: `Not verified: ${file.name} is not a RUNA attendance PDF.`, error: true });
+      } else if (r.reason === "offline") {
+        setMessage({ text: `Could not check ${file.name}: the audit log is unreachable. Try again when this PC is online.`, error: true });
+      } else {
+        setMessage({ text: `Not verified: ${file.name} was changed after export ${r.exportId}, or that export is not in the audit log.`, error: true });
+      }
+    } catch (e) {
+      setMessage({ text: e instanceof Error ? e.message : "Could not check the file.", error: true });
+    } finally {
+      setBusy("");
     }
   };
 
@@ -163,16 +204,38 @@ export function AttendanceExport({ classes }: { classes: ElectronClassRow[] }) {
         </div>
       </fieldset>
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
-          disabled={busy || selected.length === 0}
-          onClick={() => void run()}
-          className="rounded-sm px-4 py-2 uppercase tracking-widest disabled:opacity-40"
+          disabled={!!busy || selected.length === 0}
+          onClick={() => void run("csv")}
+          className={BUTTON}
           style={{ background: "#e8821a", color: "#0d1320", fontSize: "10px" }}
         >
-          {busy ? "Exporting…" : "Export CSV"}
+          {busy === "csv" ? "Exporting…" : "Export CSV (editable)"}
         </button>
+        <button
+          type="button"
+          disabled={!!busy || selected.length === 0}
+          onClick={() => void run("pdf")}
+          className={`${BUTTON} border`}
+          style={{ borderColor: "#e8821a", color: "#e8821a", fontSize: "10px" }}
+        >
+          {busy === "pdf" ? "Exporting…" : "Export PDF (read-only)"}
+        </button>
+        <label className={`${BUTTON} border cursor-pointer text-[#8fa6c4]`} style={{ borderColor: "#2a3a55", fontSize: "10px" }}>
+          {busy === "verify" ? "Checking…" : "Verify a PDF"}
+          <input
+            type="file"
+            accept="application/pdf,.pdf"
+            className="hidden"
+            disabled={!!busy}
+            onChange={(e) => {
+              void verify(e.currentTarget.files?.[0]);
+              e.currentTarget.value = "";
+            }}
+          />
+        </label>
         {message && (
           <p role="status" className={message.error ? "text-[#e8a83a]" : "text-[#4ac77e]"} style={CHOICE}>
             {message.text}

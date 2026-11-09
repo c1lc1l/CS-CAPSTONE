@@ -135,6 +135,9 @@ const api = {
       limit?: number,
       opts?: { classId?: number; since?: string },
     ): Promise<unknown[]> => ipcRenderer.invoke("attendance:list", comlabId, limit ?? 500, opts),
+    exportPdf: (request: { filters: string[]; groupBy: string; rows: string[][] }): Promise<unknown> =>
+      ipcRenderer.invoke("attendance:exportPdf", request),
+    verifyPdf: (data: Uint8Array): Promise<unknown> => ipcRenderer.invoke("attendance:verifyPdf", data),
   },
 
   classes: {

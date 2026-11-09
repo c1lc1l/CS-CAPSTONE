@@ -96,6 +96,20 @@ const at = (date, hhmm) => new Date(`${date}T${hhmm}:00+08:00`).toISOString();
   result.big = await exportAttendance(api, pick(big.id), { ...base, layout: "summary" });
   const csv = buildCsv(result.detailByProfessor.rows);
   result.csv = { bom: csv.charCodeAt(0) === 0xfeff, roundTrip: JSON.stringify(parseCsv(csv)) === JSON.stringify(result.detailByProfessor.rows), quotedComma: csv.includes('"Data, Structures"') };
+  // The read-only PDF: who may ask, and what is refused before any window is opened.
+  const strip = (e) => (e ? e.replace(/^Error invoking remote method '[^']*': (?:Error: )?/, "") : null);
+  result.pdf = {
+    stranger: (await ctx.call("attendance:verifyPdf", new Uint8Array(Buffer.from("%PDF-1.4 <</Title (Quarterly report)>>")))).value,
+    notBytes: strip((await ctx.call("attendance:verifyPdf", "not bytes")).error),
+    badRequest: strip((await ctx.call("attendance:exportPdf", { rows: [["only a header"]], groupBy: "class" })).error),
+  };
+  await ctx.call("session:clear");
+  const prof = await ctx.call("auth:class-code", { code: cs101.facultyCode });
+  result.pdf.professorSignedIn = prof.value?.ok === true && prof.value.user?.role === "professor";
+  result.pdf.professorExport = strip((await ctx.call("attendance:exportPdf", { rows: [["a"], ["b"]], groupBy: "class" })).error);
+  result.pdf.professorVerify = strip((await ctx.call("attendance:verifyPdf", new Uint8Array([1]))).error);
+  await ctx.call("session:clear");
+  result.pdf.signedOutVerify = strip((await ctx.call("attendance:verifyPdf", new Uint8Array([1]))).error);
   ctx.print(`RESULT ${JSON.stringify(result)}`);
   process.exit(0);
 })().catch((e) => {

@@ -58,6 +58,7 @@ import { approverOf, NOT_PENDING, proposerOf, reviewerOf } from "./approvalAuth"
 import { mayWriteAuditRow } from "./auditActor";
 import { evidenceForAudit } from "./auditPrivacy";
 import { persistBlockedDomain } from "./blocklistPersist";
+import { findPdfExport, footerHtml, parsePdfRequest, PDF_EXPORT_EVENT, readPdfStamp, reportHtml } from "./attendancePdf";
 import { createStartupTimer } from "./startupTimings";
 import { focusExistingWindow } from "./singleInstance";
 import { HARNESS_SWITCHES, refusedLaunchArgs } from "./launchGuard";
@@ -2904,6 +2905,64 @@ function registerIpcHandlers(): void {
     requireRole("admin");
     const r = await cloudOp<{ ok?: boolean; cutoff?: string; counts?: Record<string, number> }>(CLOUD_ENDPOINTS.audit, { op: "retention_sweep", olderThanDays: days });
     return { cutoff: r.cutoff ?? "", counts: r.counts ?? {} };
+  });
+
+  // ── Read-only attendance export ──
+  // Printed here, not in the window, so the audit row holds the hash of the exact bytes handed out.
+  ipcMain.handle("attendance:exportPdf", async (_e, request: unknown) => {
+    const viewer = recordReader("admin");
+    const req = parsePdfRequest(request);
+    const exportId = randomUUID();
+    const exportedAt = Date.now();
+    const file = path.join(app.getPath("temp"), `runa-export-${exportId}.html`);
+    fsSync.writeFileSync(file, reportHtml(req, { exportId, exportedAt, exportedBy: viewer.userId }), "utf8");
+    const win = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    try {
+      await win.loadFile(file);
+      const pdf = await win.webContents.printToPDF({
+        landscape: true,
+        pageSize: "A4",
+        printBackground: true,
+        displayHeaderFooter: true,
+        headerTemplate: "<span></span>",
+        footerTemplate: footerHtml(exportId),
+        margins: { top: 0.4, bottom: 0.5, left: 0.4, right: 0.4 }, // inches
+      });
+      const sha256 = createHash("sha256").update(pdf).digest("hex");
+      logEvent({
+        eventType: PDF_EXPORT_EVENT,
+        eventDescription: "Attendance exported as a read-only PDF",
+        detail: JSON.stringify({ exportId, sha256, rows: req.rows.length - 1, bytes: pdf.length }),
+        actorUserId: viewer.userId,
+        actorRole: "admin",
+        riskTier: "low",
+      });
+      return { exportId, sha256, pdf: new Uint8Array(pdf) };
+    } finally {
+      win.destroy();
+      fsSync.rmSync(file, { force: true });
+    }
+  });
+
+  ipcMain.handle("attendance:verifyPdf", async (_e, data: unknown) => {
+    recordReader("admin");
+    if (!(data instanceof Uint8Array) || data.byteLength === 0 || data.byteLength > 50 * 1024 * 1024) throw new Error("invalid_request");
+    const stamp = readPdfStamp(data);
+    if (!stamp) return { ok: false, reason: "not_runa" };
+    const sha256 = createHash("sha256").update(data).digest("hex");
+    let row = findPdfExport(getAuditRows(), stamp.exportId, sha256);
+    if (!row) {
+      // Exported on another PC: its row is in the cloud log, within minutes of the time in the PDF.
+      try {
+        const near = await listAuditRemote(1000, ["presence_heartbeat"], { since: stamp.exportedAt - 10 * 60_000, before: stamp.exportedAt + 10 * 60_000 });
+        row = findPdfExport(near, stamp.exportId, sha256);
+      } catch {
+        return { ok: false, reason: "offline", exportId: stamp.exportId };
+      }
+    }
+    return row
+      ? { ok: true, exportId: stamp.exportId, sha256, exportedBy: row.actorUserId, exportedAt: row.createdAt }
+      : { ok: false, reason: "changed", exportId: stamp.exportId };
   });
 
   // ── Attendance corrections and the class calendar ──

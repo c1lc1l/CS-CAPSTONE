@@ -162,5 +162,15 @@ test("the CSV opens in Excel: UTF-8 BOM, commas quoted, and it parses back to th
   assert.equal(r.csv.roundTrip, true);
 });
 
+test("the read-only PDF is for administrators only, and bad input is refused", () => {
+  assert.deepEqual(r.pdf.stranger, { ok: false, reason: "not_runa" });
+  assert.equal(r.pdf.notBytes, "invalid_request");
+  assert.equal(r.pdf.badRequest, "invalid_request");
+  assert.equal(r.pdf.professorSignedIn, true);
+  assert.equal(r.pdf.professorExport, "You do not have permission to view these records.");
+  assert.equal(r.pdf.professorVerify, "You do not have permission to view these records.");
+  assert.equal(r.pdf.signedOutVerify, "Sign in to view these records.");
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

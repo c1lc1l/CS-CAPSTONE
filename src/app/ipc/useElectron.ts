@@ -168,6 +168,10 @@ const browserStubs: ElectronAPI = {
   attendance: {
     checkIn: async () => true,
     list: async (): Promise<ElectronAttendanceSessionRow[]> => [],
+    exportPdf: async () => {
+      throw new Error("PDF export needs the desktop app.");
+    },
+    verifyPdf: async () => ({ ok: false as const, reason: "offline" as const }),
   },
   classes: {
     list: async (): Promise<ElectronClassRow[]> => [],

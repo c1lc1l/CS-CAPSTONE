@@ -23,7 +23,10 @@ export function buildCsv(rows: CsvCell[][]): string {
 }
 
 export function triggerCsvDownload(filename: string, csvText: string): void {
-  const blob = new Blob([csvText], { type: "text/csv;charset=utf-8" });
+  triggerDownload(filename, new Blob([csvText], { type: "text/csv;charset=utf-8" }));
+}
+
+export function triggerDownload(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
