@@ -4,9 +4,9 @@
 
 | Field | Value |
 |---|---|
-| Build | `PCU Lab Portal Setup 1.0.1-rc.2.exe` |
-| Expected SHA-256 | `df12f7fa86c14126712961bf265bbead026d9f0962109299fd3bc8a0d37c100f` |
-| Source commit | `ac0211ee5e410e7635c4daf0014fe5b12912310f` |
+| Build | `PCU Lab Portal Setup 1.0.1-rc.4.exe` |
+| Expected SHA-256 | `3a37cdfaa4e88c4a2c75c6da5685d8ae31a8b439c929dc85231748a706595f77` |
+| Source commit | `e2eb36abc949eeb48a6b9eb14ebcf15a20693e36` |
 | Date / time | |
 | Lab ID (must be 08–12) | |
 | PC label / hostname | |
@@ -21,7 +21,7 @@
 
 | # | Check | How | Pass | Result | Notes / exact message |
 |---|---|---|---|---|---|
-| 1 ★ | Installer SHA-256, then install | PowerShell: `Get-FileHash ".\PCU Lab Portal Setup 1.0.1-rc.2.exe" -Algorithm SHA256`. Run the installer | Hash matches the value above; installs with no administrator prompt | | ___ s |
+| 1 ★ | Installer SHA-256, then install | PowerShell: `Get-FileHash ".\PCU Lab Portal Setup 1.0.1-rc.4.exe" -Algorithm SHA256`. Run the installer | Hash matches the value above; installs with no administrator prompt | | ___ s |
 | 2 | Startup readiness | Open RUNA from the desktop shortcut, stopwatch running. Record seconds to window, and to the badge | Window opens; badge reaches **Security service OK**, not "degraded" | | Window ___ s, badge ___ s |
 | 3 | Sidecar readiness | Administrator: COMMAND → Security Service | **ONLINE**, not DEGRADED or OFFLINE | | |
 | 4 | Lab assignment | Administrator: STATIONS → assign this PC to its lab and label | Saves; a second PC cannot take the same label | | |
@@ -40,6 +40,7 @@
 | 16 ★ | Debugging refused | In PowerShell: `& "$env:LOCALAPPDATA\Programs\pcu-lab-portal\PCU Lab Portal.exe" --remote-debugging-port=9222`, then open `http://127.0.0.1:9222/json` in a browser | The launch does nothing, the page does not load, and any running RUNA is unaffected | | |
 | 17 | Policy received | With a student signed in on this PC, wait 3 min. Administrator: STATIONS | **blocklist received** for this PC | | ___ s |
 | 18 | Uninstall and reinstall | Sign out. Settings → Apps → uninstall. Install again | No administrator prompt; the student's Runa_Folder and the local attendance copy are still there afterwards | | |
+| 19 | Attendance export | After check 12, administrator: CLASSES → **Export attendance**. Leave every class ticked, From = today, **Each student**, group by Class → Export CSV. Then **Each meeting (totals)**, group by Day → Export CSV. Open both files in Excel | Both download. The detail file has the test student as present or late with the time-in and time-out from checks 7–12, and the rest of the test roster as absent. The totals file has one row for today's meeting with matching counts. Widen the date column if it shows `####` | | Rows ___ / ___ |
 
 ## Result
 

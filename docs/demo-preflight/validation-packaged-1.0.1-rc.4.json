@@ -1,0 +1,321 @@
+{
+  "exe": "PCU Lab Portal.exe",
+  "at": "2026-11-09T12:08:42.907Z",
+  "passed": 52,
+  "failed": 0,
+  "outboundAttempts": 26,
+  "results": [
+    {
+      "group": "isolation",
+      "name": "the packaged exe started and its real preload API is reachable",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "isolation",
+      "name": "all app data is in the throwaway folder",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "sidecar",
+      "name": "the packaged sidecar started and answers",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "sidecar",
+      "name": "both models report loaded",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "sidecar",
+      "name": "the running sidecar names the packaged build",
+      "ok": true,
+      "detail": "66d126b9a81c"
+    },
+    {
+      "group": "sidecar",
+      "name": "session bound: only the visit after sinceMs is reported",
+      "ok": true,
+      "detail": "[\"https://gate.example/new\"]"
+    },
+    {
+      "group": "sidecar",
+      "name": "visitedAtMs is returned",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "sidecar",
+      "name": "nothing is reported past the last hit",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "privacy",
+      "name": "no session: audit refused",
+      "ok": true,
+      "detail": "Sign in to view these records."
+    },
+    {
+      "group": "privacy",
+      "name": "no session: attendance refused",
+      "ok": true,
+      "detail": "Sign in to view these records."
+    },
+    {
+      "group": "privacy",
+      "name": "no session: agent list-all refused",
+      "ok": true,
+      "detail": "Sign in to view these records."
+    },
+    {
+      "group": "privacy",
+      "name": "no session: agent list-pending refused",
+      "ok": true,
+      "detail": "Sign in to view these records."
+    },
+    {
+      "group": "privacy",
+      "name": "no session: agent history refused",
+      "ok": true,
+      "detail": "Sign in to view these records."
+    },
+    {
+      "group": "privacy",
+      "name": "no session: integrity check refused",
+      "ok": true,
+      "detail": "Sign in to view these records."
+    },
+    {
+      "group": "privacy",
+      "name": "expired session: audit refused",
+      "ok": true,
+      "detail": "Sign in to view these records."
+    },
+    {
+      "group": "privacy",
+      "name": "student: sees only their own audit rows",
+      "ok": true,
+      "detail": "3 rows"
+    },
+    {
+      "group": "privacy",
+      "name": "student: sees only their own requests",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "privacy",
+      "name": "student: attendance listing refused",
+      "ok": true,
+      "detail": "You do not have permission to view these records."
+    },
+    {
+      "group": "privacy",
+      "name": "student: integrity check refused",
+      "ok": true,
+      "detail": "You do not have permission to view these records."
+    },
+    {
+      "group": "privacy",
+      "name": "professor: no raw audit rows",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "privacy",
+      "name": "professor: cloud unreachable gives an error, not another class's cached rows",
+      "ok": true,
+      "detail": "Could not load attendance from the server."
+    },
+    {
+      "group": "privacy",
+      "name": "professor: no one else's requests",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "privacy",
+      "name": "administrator: all audit rows",
+      "ok": true,
+      "detail": "6 rows"
+    },
+    {
+      "group": "privacy",
+      "name": "administrator: attendance with the cloud down comes from the local fallback",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "privacy",
+      "name": "administrator: all requests",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "audit",
+      "name": "a valid chain verifies",
+      "ok": true,
+      "detail": "6 rows"
+    },
+    {
+      "group": "audit",
+      "name": "a modified row is rejected",
+      "ok": true,
+      "detail": "row content does not match its recorded hash — this row was modified after it was written"
+    },
+    {
+      "group": "audit",
+      "name": "a missing hash is rejected",
+      "ok": true,
+      "detail": "this row has no valid hash — its hash was removed or altered"
+    },
+    {
+      "group": "audit",
+      "name": "a modified row with its hashes removed is rejected",
+      "ok": true,
+      "detail": "this row has no valid hash — its hash was removed or altered"
+    },
+    {
+      "group": "audit",
+      "name": "oldest rows removed from a short log are rejected",
+      "ok": true,
+      "detail": "the oldest rows are missing, and the log is too short for retention to have removed them"
+    },
+    {
+      "group": "audit",
+      "name": "a full 500-row retained window verifies",
+      "ok": true,
+      "detail": "500 rows"
+    },
+    {
+      "group": "audit",
+      "name": "the log stays at the 500-row boundary after another real write",
+      "ok": true,
+      "detail": "500 rows"
+    },
+    {
+      "group": "audit",
+      "name": "KNOWN LIMIT still holds: a recomputed rewrite verifies",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "second launch",
+      "name": "the second exe exited cleanly",
+      "ok": true,
+      "detail": "exit 0 after 389 ms"
+    },
+    {
+      "group": "second launch",
+      "name": "the session survived",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "second launch",
+      "name": "attendance was not checked out",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "second launch",
+      "name": "no logout or session-ended row",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "second launch",
+      "name": "no file of the running app was removed or changed",
+      "ok": true,
+      "detail": "1358 files"
+    },
+    {
+      "group": "second launch",
+      "name": "the primary still answers through its real API",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "second launch",
+      "name": "the minimized window came back",
+      "ok": true,
+      "detail": "hidden -> visible"
+    },
+    {
+      "group": "second launch",
+      "name": "still one primary process",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "second launch",
+      "name": "three simultaneous launches all exit cleanly",
+      "ok": true,
+      "detail": "exit 0/403ms, exit 0/396ms, exit 0/388ms"
+    },
+    {
+      "group": "second launch",
+      "name": "the session and attendance survive simultaneous launches",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "second launch",
+      "name": "the running app's files survive simultaneous launches",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "exit",
+      "name": "closing the app ends the process",
+      "ok": true,
+      "detail": "exit 0"
+    },
+    {
+      "group": "exit",
+      "name": "a real exit signs out",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "exit",
+      "name": "a real exit closes attendance",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "exit",
+      "name": "a real exit writes the logout row",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "exit",
+      "name": "the sidecar stopped with the app",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "startup log",
+      "name": "written, with no personal data",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "startup log",
+      "name": "exactly one main_loaded line, despite four extra launches",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "isolation",
+      "name": "this PC's real Runa data was not touched",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

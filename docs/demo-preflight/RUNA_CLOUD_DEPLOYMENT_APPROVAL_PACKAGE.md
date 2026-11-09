@@ -4,6 +4,8 @@
 
 **Status: DEPLOYED except step 5b, on 2026-11-06.** Steps 1 to 5a are live, and section 5 check 1 passes. Step 5b is held until the lab PCs run rc.2. Section 5 checks 2 to 8 are still to do: they need test identities on an authorized PC, so they run with the smoke test. The record is in section 8.
 
+**Build 1.0.1-rc.4 (2026-11-09) runs on this cloud unchanged:** its Lambda sources are identical to rc.2. Wherever this package says lab PCs must run rc.2, rc.4 counts. See the [release manifest](RUNA_RELEASE_MANIFEST.md).
+
 ## 1. What approval covers
 
 | # | Target | Change | Why |

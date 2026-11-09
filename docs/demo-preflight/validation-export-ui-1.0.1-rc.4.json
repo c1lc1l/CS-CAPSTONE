@@ -1,0 +1,182 @@
+{
+  "exe": "PCU Lab Portal.exe",
+  "at": "2026-11-09T12:04:03.804Z",
+  "passed": 29,
+  "failed": 0,
+  "results": [
+    {
+      "group": "sign-in",
+      "name": "the admin signs in through the login form and reaches the dashboard",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "setup",
+      "name": "classes, rosters and a correction were created through the app",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "panel",
+      "name": "the Classes list shows an enabled Export attendance button",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "panel",
+      "name": "professor filter lists all professors",
+      "ok": true,
+      "detail": "All professors, Prof. A, Prof. B"
+    },
+    {
+      "group": "panel",
+      "name": "every class starts selected",
+      "ok": true,
+      "detail": "Classes (4 of 4)"
+    },
+    {
+      "group": "panel",
+      "name": "status filter offers the six final statuses",
+      "ok": true,
+      "detail": "PRESENT, LATE, EXCUSED, ABSENT, LEFT EARLY, WALK-IN"
+    },
+    {
+      "group": "export",
+      "name": "default detail export downloads a CSV with a UTF-8 BOM",
+      "ok": true,
+      "detail": "runa_attendance_detail_by_professor_start_today.csv"
+    },
+    {
+      "group": "export",
+      "name": "file name names the layout, grouping and range",
+      "ok": true,
+      "detail": "runa_attendance_detail_by_professor_start_today.csv"
+    },
+    {
+      "group": "export",
+      "name": "rows are grouped professor -> class -> date -> student with the right statuses",
+      "ok": true,
+      "detail": "[\"Prof. A CS101 2026-10-05 A1 present\",\"Prof. A CS101 2026-10-05 A2 late\",\"Prof. A CS101 2026-10-05 A3 absent\",\"Prof. A CS101 2026-10-12 A1 present\",\"Prof. A CS101 2026-10-12 A2 present\",\"Prof. A CS101 2026-10-12 A3 excused\",\"Prof. A CS102 2026-10-06 A1 present\",\"Prof. A CS102 2026-10-06 A4 present\",\"Prof. B IT200 2026-09-20 B1 present\",\"Prof. B IT200 2026-09-20 B2 absent\",\"Prof. B IT200 2026-10-07 B1 present\",\"Prof. B IT200 2026-10-07 B2 late\"]"
+    },
+    {
+      "group": "export",
+      "name": "the correction carries the original status and reason",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "export",
+      "name": "subject with a comma survives the round trip",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "export",
+      "name": "a cell that starts like a formula is exported as text",
+      "ok": true,
+      "detail": "'=HYPERLINK(\"http://example.invalid\",\"Databases\")"
+    },
+    {
+      "group": "export",
+      "name": "success message shows the row count",
+      "ok": true,
+      "detail": "Exported 12 rows."
+    },
+    {
+      "group": "filters",
+      "name": "choosing a professor narrows the class list to theirs",
+      "ok": true,
+      "detail": "2"
+    },
+    {
+      "group": "filters",
+      "name": "professor + status filter exports only that professor's absences",
+      "ok": true,
+      "detail": "[\"Prof. A CS101 2026-10-05 A3 absent\"]"
+    },
+    {
+      "group": "filters",
+      "name": "status filter is hidden for the totals layout",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "export",
+      "name": "summary by day: one row per meeting in range, counts right (incl. the 07:50 early check-in)",
+      "ok": true,
+      "detail": "[\"2026-10-06 CS102 2 0 0 2\",\"2026-10-07 IT200 1 1 0 2\"]"
+    },
+    {
+      "group": "export",
+      "name": "summary file name carries the dates",
+      "ok": true,
+      "detail": "runa_attendance_summary_by_date_2026-10-06_2026-10-07.csv"
+    },
+    {
+      "group": "export",
+      "name": "summary by class: class then date",
+      "ok": true,
+      "detail": "[\"CS101 2026-10-05\",\"CS101 2026-10-12\",\"CS102 2026-10-06\",\"IT200 2026-09-20\",\"IT200 2026-10-07\"]"
+    },
+    {
+      "group": "edge",
+      "name": "the no-match message is shown as a warning, not a success",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "edge",
+      "name": "a range with no meetings shows a message and downloads nothing",
+      "ok": true,
+      "detail": "No attendance matches these filters."
+    },
+    {
+      "group": "edge",
+      "name": "Select all ticks every class",
+      "ok": true,
+      "detail": "Classes (4 of 4)"
+    },
+    {
+      "group": "edge",
+      "name": "a class over the listing cap still exports, with a warning naming it",
+      "ok": true,
+      "detail": "Exported 1 row. Older records may be missing for IT999 Z; narrow the date range."
+    },
+    {
+      "group": "edge",
+      "name": "with no classes ticked, Export CSV is disabled",
+      "ok": true,
+      "detail": "{\"legend\":\"Classes (0 of 4)\",\"disabled\":true}"
+    },
+    {
+      "group": "regression",
+      "name": "per-class Records still lists the class's meetings",
+      "ok": true,
+      "detail": "2 meetings with check-ins. Days with no check-ins are not listed."
+    },
+    {
+      "group": "regression",
+      "name": "per-class Export CSV keeps its own columns and rows",
+      "ok": true,
+      "detail": "runa_attendance_CS101_A.csv"
+    },
+    {
+      "group": "professor",
+      "name": "Prof. A signs in through the faculty form",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "group": "professor",
+      "name": "the professor's Records tab lists their meetings",
+      "ok": true,
+      "detail": "2 meetings with check-ins. Days with no check-ins are not listed."
+    },
+    {
+      "group": "professor",
+      "name": "professors do not get the admin export",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

@@ -149,5 +149,5 @@ No SQS or infrastructure change was made.
 | R-13 | History enforcement gaps | Observe |
 | R-19 | Unsigned exe | ICTC decides |
 | New | Heartbeats do not reopen a session closed by the 20-minute stale sweep | Runbook: sign in again |
-| R-20 | An `ok: false` answer with HTTP 200 counts as delivered, so rc.2 on the **old** Lambdas loses attendance silently | Deploy the cloud first. Fix in the next build |
+| R-20 | An `ok: false` answer with HTTP 200 counts as delivered, so rc.2 on the **old** Lambdas loses attendance silently | **Fixed in 1.0.1-rc.4** (`e2eb36a`) |
 | New | Audit chain limits from B-4 unchanged | Keep the narrowed claim |
