@@ -119,7 +119,24 @@ const api = (call) => evaluate(`(async () => { try { return { value: await windo
 
 // ── the stored data, as the app keeps it ──
 const read = () => JSON.parse(readFileSync(config, "utf8"));
-const write = (mutate) => { const c = read(); mutate(c); writeFileSync(config, JSON.stringify(c)); };
+/**
+ * The running app also read-modify-writes this file (heartbeats, audit rows), so a write that lands between
+ * its read and its write is lost. Re-apply until the changed keys are still there a moment later.
+ */
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const write = (mutate) => {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const before = read();
+    const c = structuredClone(before);
+    mutate(c);
+    const keys = Object.keys(c).filter((k) => JSON.stringify(c[k]) !== JSON.stringify(before[k]));
+    writeFileSync(config, JSON.stringify(c));
+    pause(300);
+    const now = read();
+    if (keys.every((k) => JSON.stringify(now[k]) === JSON.stringify(c[k]))) return;
+  }
+  throw new Error("the app kept overwriting the test's change to config.json");
+};
 const sessionFor = (userId, role) => ({ userId, role, displayName: userId.split("@")[0], token: "placeholder", expiresAt: Date.now() + 3_600_000 });
 const WS = "PC-TEST@08";
 function chain(n, actor = (i) => (i % 2 ? "alice@test.invalid" : "bob@test.invalid")) {
@@ -295,6 +312,8 @@ async function main() {
   const events = (c) => (c.auditLog ?? []).map((r) => r.eventType).filter((t) => t !== "presence_heartbeat");
   const second = launch();
   const secondResult = await until(() => second.done, 120_000) ?? { code: "still running" };
+  // Looked for at once: on a desktop in use, another window can take the foreground back seconds later.
+  const shown = await until(async () => (await evaluate("document.visibilityState")) === "visible", 5_000, 100);
   await sleep(1500);
   const afterCfg = read();
   const afterFiles = snapshot(appDir);
@@ -304,7 +323,7 @@ async function main() {
   check("second launch", "no logout or session-ended row", JSON.stringify(events(afterCfg)) === JSON.stringify(events(beforeCfg)));
   check("second launch", "no file of the running app was removed or changed", afterFiles.hash === beforeFiles.hash, `${afterFiles.count} files`);
   check("second launch", "the primary still answers through its real API", (await api("audit.list(1)")).value !== undefined);
-  check("second launch", "the minimized window came back", hidden === "hidden" && (await evaluate("document.visibilityState")) === "visible", `${hidden} -> visible`);
+  check("second launch", "the minimized window came back", hidden === "hidden" && !!shown, `${hidden} -> ${shown ? "visible" : "still hidden after 5 s"}`);
   check("second launch", "still one primary process", mainProcesses(appDir).length === 1);
 
   // At the same instant: nothing sits in front of the app's own lock any more.
