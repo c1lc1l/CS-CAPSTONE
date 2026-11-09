@@ -8,7 +8,7 @@ import { ADMIN_FONT_MONO, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "../admin/
 const MONO = ADMIN_FONT_MONO;
 const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-const inputStyle = {
+export const inputStyle = {
   background: "#0f1a2a",
   borderColor: "#1e2e48",
   color: "#c5d5ea",

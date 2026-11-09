@@ -7,6 +7,7 @@ These run the **real compiled main process** (`dist-electron/electron/main.js`) 
 | `lifecycle.test.mjs` | `node --no-warnings electron/integration/lifecycle.test.mjs` | Yes | main.js, session and attendance logic, separate second process over the same store file | Electron shell, windows, cloud |
 | `records.test.mjs` | `node --no-warnings electron/integration/records.test.mjs` | Yes | IPC handlers and stored records | Electron shell, cloud (refuses what the Lambdas refuse) |
 | `audit.test.mjs` | `node --no-warnings electron/integration/audit.test.mjs` | Yes | Log writing, migration, retention, verify handler | Electron shell, cloud |
+| `attendanceExport.test.mjs` | `node --no-warnings electron/integration/attendanceExport.test.mjs` | Yes | The renderer's export code (bundled with esbuild), IPC handlers, and the real Lambda handlers via `aws/lambda/local_cloud.py` | Electron shell, the React form, the database (in-memory stand-in) |
 | `behaviour.test.mjs` | `node --no-warnings electron/integration/behaviour.test.mjs` | Yes | As above, plus the real Python sidecar for H6 and H8 | Electron shell, cloud, browsers (a fake history file), `taskkill` |
 | `realElectron.test.mjs` | `npm run test:electron` | **No**: opens a window for about 10 s | The Electron binary, a real window, electron-store, main.js, a real second process | Cloud (unreachable); sidecar disabled |
 

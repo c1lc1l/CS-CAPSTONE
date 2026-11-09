@@ -226,7 +226,8 @@ function boot({ dir, lockGranted = true, sidecar = false, ready = true }) {
     dialog: { showMessageBox: async () => ({ response: 0 }), showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
     clipboard: { readText: () => "", writeText() {}, clear() {} },
     powerMonitor: { getSystemIdleTime: () => 0, on() {} },
-    net: { fetch: cloud.fetch },
+    // Late-bound so a scenario can point the app at another cloud (e.g. aws/lambda/local_cloud.py).
+    net: { fetch: (...a) => cloud.fetch(...a) },
   };
 
   // File-backed like electron-store: every get reads the file, so two processes see each other's writes.
@@ -318,4 +319,4 @@ function boot({ dir, lockGranted = true, sidecar = false, ready = true }) {
   return ctx;
 }
 
-module.exports = { boot, sleep, waitFor, real, REPO, SCALE };
+module.exports = { boot, sleep, waitFor, real, REPO, SCALE, endpoints };

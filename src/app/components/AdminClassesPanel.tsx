@@ -7,12 +7,13 @@ import { ClassEditor } from "./attendance/ClassEditor";
 import { RosterImporter } from "./attendance/RosterImporter";
 import { ClassRecords } from "./attendance/ClassRecords";
 import { ClassCodes } from "./attendance/ClassCodes";
+import { AttendanceExport } from "./attendance/AttendanceExport";
 import { ADMIN_FONT_MONO, ADMIN_FONT_SANS, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "./admin/adminUiTokens";
 
 const MONO = ADMIN_FONT_MONO;
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-type Mode = { kind: "list" } | { kind: "edit"; cls: ElectronClassRow | null } | { kind: "roster"; cls: ElectronClassRow } | { kind: "records"; cls: ElectronClassRow } | { kind: "codes"; cls: ElectronClassRow };
+type Mode = { kind: "list" } | { kind: "export" } | { kind: "edit"; cls: ElectronClassRow | null } | { kind: "roster"; cls: ElectronClassRow } | { kind: "records"; cls: ElectronClassRow } | { kind: "codes"; cls: ElectronClassRow };
 
 /**
  * Admin view of every class: create sections for any professor, import
@@ -73,14 +74,25 @@ export function AdminClassesPanel() {
       <div className="flex items-center justify-between">
         <h2 className="text-[#c5d5ea]" style={{ fontSize: "24px", fontFamily: MONO }}>Classes</h2>
         {mode.kind === "list" ? (
-          <button
-            type="button"
-            onClick={() => setMode({ kind: "edit", cls: null })}
-            className="rounded-sm px-4 py-2 uppercase tracking-widest"
-            style={{ background: "#e8821a", color: "#0d1320", fontFamily: MONO, fontSize: "10px" }}
-          >
-            New class
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={classes.length === 0}
+              onClick={() => setMode({ kind: "export" })}
+              className="rounded-sm border px-4 py-2 uppercase tracking-widest text-[#8fa6c4] disabled:opacity-40"
+              style={{ borderColor: "#2a3a55", fontFamily: MONO, fontSize: "10px" }}
+            >
+              Export attendance
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode({ kind: "edit", cls: null })}
+              className="rounded-sm px-4 py-2 uppercase tracking-widest"
+              style={{ background: "#e8821a", color: "#0d1320", fontFamily: MONO, fontSize: "10px" }}
+            >
+              New class
+            </button>
+          </div>
         ) : (
           back
         )}
@@ -121,6 +133,8 @@ export function AdminClassesPanel() {
       )}
 
       {mode.kind === "records" && <ClassRecords cls={mode.cls} />}
+
+      {mode.kind === "export" && <AttendanceExport classes={classes} />}
 
       {mode.kind === "list" && (
         <div className="space-y-2">

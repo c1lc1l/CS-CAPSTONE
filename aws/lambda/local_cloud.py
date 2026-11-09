@@ -356,6 +356,9 @@ def serve(port):
                     if "seedStation" in c:
                         s = c["seedStation"]
                         cloud.db.insert("stations", hostname=s["hostname"], comlab_id=s["comlabId"], pc_label=s["label"], assigned_by=ADMIN_EMAIL, assigned_at="2026-10-01T00:00:00+00:00", last_seen_at=None, machine_guid="")
+                    # Rows the real handlers cannot create on demand, such as check-ins on past days.
+                    for row in c.get("insert", {}).get("rows", []):
+                        cloud.db.insert(c["insert"]["table"], **row)
                     if "seedLabs" in c:
                         cloud.seed_lab("08", "prof.a@pcu.edu.ph", "Prof. A", [], "A234", roster=roster_a)
                         cloud.seed_lab("09", "prof.b@pcu.edu.ph", "Prof. B", ["LAB09-PC01"], "B234", roster=roster_b)

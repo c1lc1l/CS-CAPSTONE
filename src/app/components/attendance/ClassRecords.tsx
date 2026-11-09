@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useElectron } from "../../ipc/useElectron";
-import type { ElectronClassRow, ElectronOverride, ElectronRosterRow } from "../../../types/electron";
+import type { ElectronAPI, ElectronClassRow, ElectronOverride } from "../../../types/electron";
 import {
   computeMeetingStatus,
+  manilaDayStart,
   manilaParts,
   meetingWindowsOn,
   summarizeMeeting,
@@ -12,90 +13,87 @@ import {
 } from "../../attendance/attendanceStatus";
 import { scheduleOf } from "../../hooks/useClassAttendance";
 import { buildCsv, triggerCsvDownload } from "../../lib/csv";
+import { hm } from "../../attendance/attendanceExport";
 import { ADMIN_FONT_MONO, ADMIN_PANEL_CLASS, ADMIN_PANEL_STYLE } from "../admin/adminUiTokens";
 
 const MONO = ADMIN_FONT_MONO;
 
-interface Meeting {
+export interface Meeting {
   /** Lab-local calendar day, YYYY-MM-DD */
   date: string;
   window: MeetingWindow;
   rows: StudentMeetingStatus[];
 }
 
-function hm(ms: number | null): string {
-  return ms === null ? "" : new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Manila" });
-}
+/** The main process caps one attendance listing at this many sessions. */
+const LIST_CAP = 1000;
 
 /**
- * Past meetings for a class. Only days with at least one check-in are
- * listed, so a day the class never met is not reported as everyone absent.
+ * Past meetings of one class, newest first. A day is a meeting once someone checked in or the
+ * professor corrected a record on it, so a day the class never met is not reported as everyone
+ * absent. `truncated` means the listing hit the cap, so older days may be missing.
  */
+export async function loadClassMeetings(
+  api: ElectronAPI,
+  cls: ElectronClassRow,
+  since?: string,
+): Promise<{ meetings: Meeting[]; truncated: boolean }> {
+  const [roster, sessionRows, overrides] = await Promise.all([
+    api.roster.list(cls.id),
+    // Lab midnight as a UTC instant: a bare date means UTC midnight (08:00 in the lab), dropping early check-ins.
+    api.attendance.list(cls.comlabId, LIST_CAP, { classId: cls.id, since: since ? new Date(manilaDayStart(since)).toISOString() : undefined }),
+    api.overrides.list(cls.id, since).catch(() => [] as ElectronOverride[]),
+  ]);
+  const sessions: AttendanceSession[] = sessionRows
+    .filter((r) => r.studentEmail && r.timeIn)
+    .map((r) => ({
+      studentEmail: r.studentEmail as string,
+      timeIn: Date.parse(r.timeIn as string),
+      timeOut: r.timeOut ? Date.parse(r.timeOut) : null,
+      lastSeenAt: r.lastSeenAt ? Date.parse(r.lastSeenAt) : null,
+    }))
+    .filter((s) => !Number.isNaN(s.timeIn));
+  const schedule = scheduleOf(cls);
+  const dates = new Set<string>();
+  for (const s of sessions) dates.add(manilaParts(s.timeIn).date);
+  for (const o of overrides) dates.add(o.date);
+  const meetings: Meeting[] = [];
+  for (const date of dates) {
+    for (const window of meetingWindowsOn(schedule, date)) {
+      const forThis = overrides
+        .filter((o) => o.date === date)
+        .map((o) => ({ studentEmail: o.studentEmail, status: o.status, reason: o.reason, setBy: o.setBy }));
+      // Evaluate just after the meeting ended so no-shows count as absent, not pending.
+      const rows = computeMeetingStatus(schedule, roster, sessions, window.end + 60_000, { window, overrides: forThis });
+      if (rows.length > 0) meetings.push({ date, window, rows });
+    }
+  }
+  meetings.sort((a, b) => b.window.start - a.window.start);
+  return { meetings, truncated: sessionRows.length >= LIST_CAP };
+}
+
+/** Past meetings for a class. Only days with at least one check-in or correction are listed. */
 export function ClassRecords({ cls }: { cls: ElectronClassRow }) {
   const api = useElectron();
-  const [roster, setRoster] = useState<ElectronRosterRow[]>([]);
-  const [sessions, setSessions] = useState<AttendanceSession[]>([]);
-  const [overrides, setOverrides] = useState<ElectronOverride[]>([]);
+  const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    (async () => {
-      try {
-        const [rosterRows, sessionRows, overrideRows] = await Promise.all([
-          api.roster.list(cls.id),
-          api.attendance.list(cls.comlabId, 1000, { classId: cls.id }),
-          api.overrides.list(cls.id).catch(() => [] as ElectronOverride[]),
-        ]);
+    loadClassMeetings(api, cls)
+      .then((r) => {
         if (!alive) return;
-        setRoster(rosterRows);
-        setOverrides(overrideRows);
-        setSessions(
-          sessionRows
-            .filter((r) => r.studentEmail && r.timeIn)
-            .map((r) => ({
-              studentEmail: r.studentEmail as string,
-              timeIn: Date.parse(r.timeIn as string),
-              timeOut: r.timeOut ? Date.parse(r.timeOut) : null,
-              lastSeenAt: r.lastSeenAt ? Date.parse(r.lastSeenAt) : null,
-            }))
-            .filter((s) => !Number.isNaN(s.timeIn)),
-        );
+        setMeetings(r.meetings);
         setError(null);
-      } catch (e) {
-        if (alive) setError(e instanceof Error ? e.message : "Could not load records.");
-      } finally {
-        if (alive) setLoading(false);
-      }
-    })();
+      })
+      .catch((e) => alive && setError(e instanceof Error ? e.message : "Could not load records."))
+      .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
     };
-  }, [api, cls.id, cls.comlabId]);
-
-  const schedule = useMemo(() => scheduleOf(cls), [cls]);
-
-  const meetings: Meeting[] = useMemo(() => {
-    // A day is a meeting once someone checked in or the professor corrected a record on it, so a
-    // day the class never met is not reported as everyone absent.
-    const dates = new Set<string>();
-    for (const s of sessions) dates.add(manilaParts(s.timeIn).date);
-    for (const o of overrides) dates.add(o.date);
-    const out: Meeting[] = [];
-    for (const date of dates) {
-      for (const window of meetingWindowsOn(schedule, date)) {
-        const forThis = overrides
-          .filter((o) => o.date === date)
-          .map((o) => ({ studentEmail: o.studentEmail, status: o.status, reason: o.reason, setBy: o.setBy }));
-        // Evaluate just after the meeting ended so no-shows count as absent, not pending.
-        const rows = computeMeetingStatus(schedule, roster, sessions, window.end + 60_000, { window, overrides: forThis });
-        if (rows.length > 0) out.push({ date, window, rows });
-      }
-    }
-    return out.sort((a, b) => b.window.start - a.window.start);
-  }, [schedule, roster, sessions, overrides]);
+  }, [api, cls]);
 
   const exportCsv = () => {
     const rows: string[][] = [];

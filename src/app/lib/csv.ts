@@ -2,9 +2,14 @@
 
 type CsvCell = string | number | null | undefined;
 
-/** RFC 4180–style escaping. */
+/** A cell Excel would run as a formula; plain numbers such as "-5" stay numbers. */
+const FORMULA = /^[=+\-@\t\r]/;
+const NUMBER = /^-?\d+(\.\d+)?$/;
+
+/** RFC 4180–style escaping. Text that starts like a formula gets a leading ' so Excel shows it as text. */
 export function escapeCsvCell(value: CsvCell): string {
-  const s = value === null || value === undefined ? "" : String(value);
+  let s = value === null || value === undefined ? "" : String(value);
+  if (typeof value === "string" && FORMULA.test(s) && !NUMBER.test(s)) s = `'${s}`;
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }

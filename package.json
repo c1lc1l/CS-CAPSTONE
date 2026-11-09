@@ -1,6 +1,6 @@
 {
   "name": "pcu-lab-portal",
-  "version": "1.0.1-rc.2",
+  "version": "1.0.1-rc.3",
   "description": "PCU Lab Portal – Agentic RPA Desktop Application",
   "private": true,
   "main": "dist-electron/electron/main.js",
