@@ -63,6 +63,18 @@ const CHANNELS = [
   const mine = ctx.store().get("attendanceSessions").at(-1);
   result.attendance.storedForTheSession = mine.studentEmail === BOB;
   result.attendance.keptItsToken = mine.token === ctx.store().get("session").token;
+  // R-20: a refusal sent as HTTP 200 with ok:false is not a delivery, for a check-in or a replay.
+  ctx.cloud.force.attendance_check_in = "refused";
+  await ctx.call("attendance:checkIn", { classId: 98 });
+  delete ctx.cloud.force.attendance_check_in;
+  result.attendance.refusedCheckInKept = ctx.store().get("attendanceSessions").at(-1).synced === false;
+  ctx.cloud.force.attendance_replay = "refused";
+  await ctx.call("attendance:checkIn", { classId: 98 }); // delivered, so the queue replays the two above
+  await sleep(300);
+  delete ctx.cloud.force.attendance_replay;
+  const rowsNow = ctx.store().get("attendanceSessions");
+  result.attendance.replayTried = ctx.cloud.calls.includes("audit:attendance_replay");
+  result.attendance.refusedReplayKept = rowsNow.filter((r) => !r.synced).length === 2 && rowsNow.at(-1).synced === true;
   await ctx.call("session:clear");
   await sleep(200);
   await ctx.signInAdmin("it.admin@pcu.edu.ph");

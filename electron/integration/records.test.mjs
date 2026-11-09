@@ -109,6 +109,9 @@ test("attendance is written only for the signed-in student, and tokens never rea
   assert.equal(r.attendance.nothingStored, true);
   assert.equal(r.attendance.storedForTheSession, true);
   assert.equal(r.attendance.keptItsToken, true, "an offline row keeps the session that can replay it");
+  assert.equal(r.attendance.refusedCheckInKept, true, "a check-in refused with ok:false stays queued (R-20)");
+  assert.equal(r.attendance.replayTried, true);
+  assert.equal(r.attendance.refusedReplayKept, true, "a replay refused with ok:false stays queued (R-20)");
   assert.equal(r.attendance.pageSeesNoToken, true);
   assert.equal(r.attendance.listingHidesTokens, true);
 });

@@ -694,12 +694,14 @@ async function cloudSend<T>(
   }
 }
 
+/** An attendance write the cloud refused with HTTP 200 and `ok: false` was not delivered (R-20). */
+function throwIfRefused(data: { ok?: boolean; error?: string } | null | undefined, op: string): void {
+  if (data && data.ok === false) throw new Error(data.error ?? `${op} failed`);
+}
+
 /** Closes the signed-in student's session in the cloud. The session decides whose and where. */
 async function attendanceCheckOutCloud(): Promise<void> {
-  const data = await cloudCall<{ ok?: boolean; error?: string }>(CLOUD_ENDPOINTS.audit, { op: "attendance_check_out" });
-  if (data && "ok" in data && data.ok === false) {
-    throw new Error(data.error ?? "attendance_check_out failed");
-  }
+  throwIfRefused(await cloudCall<{ ok?: boolean; error?: string }>(CLOUD_ENDPOINTS.audit, { op: "attendance_check_out" }), "attendance_check_out");
 }
 
 async function attendanceListCloud(
@@ -791,11 +793,12 @@ async function flushPendingAttendance(): Promise<void> {
     for (const row of pending) {
       try {
         if (!row.token) throw new Error("forbidden"); // written by a build that did not keep the session
-        await cloudCall(CLOUD_ENDPOINTS.audit, {
+        const replayed = await cloudCall<{ ok?: boolean; error?: string }>(CLOUD_ENDPOINTS.audit, {
           op: "attendance_replay",
           token: row.token,
           row: { opId: String(row.id), studentEmail: row.studentEmail, comlabId: row.comlabId, classId: row.classId ?? null, timeIn: row.timeIn, timeOut: row.timeOut },
         }, "POST", { anonymous: true });
+        throwIfRefused(replayed, "attendance_replay");
         settleAttendance(row.id);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -2621,12 +2624,13 @@ function registerIpcHandlers(): void {
       };
       setLocalAttendance([...getLocalAttendance(), local]);
       try {
-        await cloudCall(CLOUD_ENDPOINTS.audit, {
+        const answer = await cloudCall<{ ok?: boolean; error?: string }>(CLOUD_ENDPOINTS.audit, {
           op: "attendance_check_in",
           opId: local.id,
           classId: local.classId ?? null,
           timeIn: local.timeIn,
         });
+        throwIfRefused(answer, "attendance_check_in");
         settleAttendance(local.id);
         void flushPendingAttendance(); // the cloud answered, so push anything recorded while it was away
       } catch (e) {
