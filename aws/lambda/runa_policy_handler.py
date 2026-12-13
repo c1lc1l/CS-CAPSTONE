@@ -54,6 +54,9 @@ TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
 STAFF_TOKEN_HOURS = 10
 STUDENT_TOKEN_HOURS = 8
 GUEST_TOKEN_HOURS = 4
+# Test accounts for live testing: no session cap and no class-schedule gate. Clear the variable to end it.
+UNLIMITED_EMAILS = {e.strip().lower() for e in os.environ.get("RUNA_UNLIMITED_EMAILS", "").split(",") if e.strip()}
+UNLIMITED_TOKEN_HOURS = 30 * 24  # shortcut: 30 days stands in for "unlimited"; tokens have no revocation list
 ACCOUNT_TABLE = "accounts"
 CONSENT_TABLE = "consents"
 CODE_TABLE = "access_codes"
@@ -539,6 +542,8 @@ def _check_google_claims(info, nonce, now):
 def _issue_session(email, role, name, hours, now=None, place=None):
     """`place` is what the session is bound to (lab, PC, class); the audit Lambda holds attendance to it."""
     now = int(now if now is not None else time.time())
+    if email in UNLIMITED_EMAILS:
+        hours = UNLIMITED_TOKEN_HOURS
     exp = now + int(hours * 3600)
     token = _sign_token({"sub": email, "role": role, "name": name, "iat": now, "exp": exp, **(place or {})}, RUNA_TOKEN_SECRET)
     return {
@@ -751,6 +756,16 @@ def _roster_entry(class_id, identity):
     return None
 
 
+def _unlimited_identity(class_id, identity):
+    """An email or student number belonging to a RUNA_UNLIMITED_EMAILS test account."""
+    if not UNLIMITED_EMAILS or not identity:
+        return False
+    if identity in UNLIMITED_EMAILS:
+        return True
+    entry = _roster_entry(class_id, identity)
+    return bool(entry) and str(entry.get("student_email") or "").strip().lower() in UNLIMITED_EMAILS
+
+
 def _op_auth_class_code(body, ip=""):
     """
     Signs in with a class's code. The student code (join_code) signs a student in to that class; the
@@ -796,7 +811,7 @@ def _op_auth_class_code(body, ip=""):
     if problem:
         return {"ok": False, "error": problem}
     left = _minutes_left(cls, _class_exceptions(cls["id"]), _local_now())
-    if left is None:
+    if left is None and not _unlimited_identity(cls["id"], identity):
         return {"ok": False, "error": "class_not_in_session"}
     if not identity:
         return {"ok": False, "error": "identity_required"}
@@ -819,7 +834,7 @@ def _op_auth_class_code(body, ip=""):
     if account and not account.get("active", True):
         return {"ok": False, "error": "account_disabled"}
     # The session ends shortly after the class does.
-    hours = min(STUDENT_TOKEN_HOURS, (left + 30) / 60.0)
+    hours = min(STUDENT_TOKEN_HOURS, ((left or 0) + 30) / 60.0)
     place.update({"cid": cls["id"], "prof": str(cls.get("professor_name") or "")})
     resp = _issue_session(email, "student", name, hours, place=place)
     resp.update({"classId": cls["id"], "className": label, "onRoster": bool(entry)})

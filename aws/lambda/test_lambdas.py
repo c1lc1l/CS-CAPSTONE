@@ -1736,6 +1736,21 @@ class ClassCodeSignInTests(unittest.TestCase):
             _, body, _ = self.sign_in({"code": self.STUDENT_CODE, "identity": "ana@pcu.edu.ph", "comlabId": "08"}, roster=self.ROSTER)
             self.assertEqual(body["error"], "class_not_in_session", when)
 
+    def test_unlimited_test_accounts_skip_the_schedule_and_the_session_cap(self):
+        self.mod.UNLIMITED_EMAILS = {"ana@pcu.edu.ph", "prof@pcu.edu.ph"}
+        self.now = datetime(2026, 10, 13, 22, 0)  # Tuesday night: no meeting
+        for identity in ("ana@pcu.edu.ph", "2021-0001"):  # by email and by student number
+            _, body, _ = self.sign_in({"code": self.STUDENT_CODE, "identity": identity, "comlabId": "08"}, roster=self.ROSTER)
+            self.assertTrue(body["ok"], body)
+            c = self.claims(body["token"])
+            self.assertEqual(c["exp"] - c["iat"], 30 * 24 * 3600)
+        _, body, _ = self.sign_in({"code": self.FACULTY_CODE, "comlabId": "08"})
+        c = self.claims(body["token"])
+        self.assertEqual(c["exp"] - c["iat"], 30 * 24 * 3600)
+        # Everyone else is unchanged.
+        _, body, _ = self.sign_in({"code": self.STUDENT_CODE, "identity": "ben@pcu.edu.ph", "comlabId": "08"}, roster=self.ROSTER)
+        self.assertEqual(body["error"], "class_not_in_session")
+
     def test_a_cancelled_meeting_is_not_in_session(self):
         cancelled = [{"class_id": 7, "exception_date": "2026-10-12", "kind": "cancelled"}]
         _, body, _ = self.sign_in({"code": self.STUDENT_CODE, "identity": "ana@pcu.edu.ph", "comlabId": "08"}, roster=self.ROSTER, exceptions=cancelled)
